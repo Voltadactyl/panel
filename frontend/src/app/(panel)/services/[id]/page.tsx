@@ -21,6 +21,7 @@ import { ActionButton } from "@/components/action-button"
 import { ActionForm } from "@/components/action-form"
 import { AutoRefresh } from "@/components/auto-refresh"
 import { Copyable } from "@/components/copyable"
+import { Databases as DatabaseList } from "@/components/databases"
 import { LoadError } from "@/components/load-error"
 import { Logs } from "@/components/logs"
 import { RemoveButton } from "@/components/remove-button"
@@ -34,6 +35,7 @@ import { ServiceStatus } from "@/components/service-status"
 import { Terminal } from "@/components/terminal"
 import type {
   Allocation,
+  Databases,
   Node,
   Source,
   Template,
@@ -59,13 +61,15 @@ export default function ServicePage({ params }: Props) {
 async function Content({ params }: Props) {
   const id = Number((await params).id)
   if (!Number.isSafeInteger(id)) notFound()
-  const [result, logs, allocations, templates, nodes] = await Promise.all([
-    authedApi<ServiceDetails>(`/services/${id}`),
-    authedApi<{ text: string }>(`/services/${id}/logs`),
-    authedApi<Allocation[]>("/allocations"),
-    authedApi<Template[]>("/templates"),
-    authedApi<Node[]>("/nodes"),
-  ])
+  const [result, logs, allocations, templates, nodes, databases] =
+    await Promise.all([
+      authedApi<ServiceDetails>(`/services/${id}`),
+      authedApi<{ text: string }>(`/services/${id}/logs`),
+      authedApi<Allocation[]>("/allocations"),
+      authedApi<Template[]>("/templates"),
+      authedApi<Node[]>("/nodes"),
+      authedApi<Databases>(`/services/${id}/databases`),
+    ])
   if (!result.ok) {
     if (result.status === 404) notFound()
     return <LoadError message={result.error} />
@@ -78,6 +82,10 @@ async function Content({ params }: Props) {
   const otherNodes = nodes.ok
     ? nodes.data.filter(({ id }) => id !== service.node_id)
     : []
+  // What else is gone if its data is deleted.
+  const lost = service.used_by.length
+    ? `, including the databases of ${service.used_by.join(", ")}`
+    : ""
   const isGame = template?.kind === "game"
   const isBehindProxy = service.settings.ONLINE_MODE === "FALSE"
 
@@ -124,7 +132,7 @@ async function Content({ params }: Props) {
             name={name}
             action={removeService.bind(null, id)}
             label="Remove service"
-            description="This permanently deletes the service and all of its data."
+            description={`This permanently deletes the service and all of its data${lost}.`}
           />
         </div>
       </div>
@@ -223,6 +231,12 @@ async function Content({ params }: Props) {
             </ActionForm>
           </section>
         )}
+
+        {databases.ok &&
+          (template?.kind !== "database" ||
+            databases.data.databases.length > 0) && (
+            <DatabaseList id={id} data={databases.data} />
+          )}
 
         <section>
           <h2 className="text-xl font-bold">Settings</h2>
@@ -337,7 +351,7 @@ async function Content({ params }: Props) {
                   name={name}
                   action={reinstallService.bind(null, id)}
                   label="Delete data and reinstall"
-                  description="This permanently deletes all of the service's data. Its settings and passwords stay."
+                  description={`This permanently deletes all of the service's data${lost}. Its settings and passwords stay.`}
                 />
               </Manage>
             )}

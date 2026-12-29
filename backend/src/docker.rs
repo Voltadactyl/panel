@@ -6,14 +6,15 @@ use std::{
 };
 
 use axum::body::Bytes;
+use bollard::exec::{StartExecOptions, StartExecResults};
 use bollard::{
     Docker, body_try_stream,
     errors::Error,
     models::{
         BuildInfoAux, ContainerCreateBody, ContainerInspectResponse, ContainerStateStatusEnum,
-        EndpointSettings, HostConfig, HostConfigLogConfig, Mount, MountType, MountVolumeOptions,
-        NetworkConnectRequest, NetworkCreateRequest, NetworkingConfig, PortBinding, RestartPolicy,
-        RestartPolicyNameEnum,
+        EndpointSettings, ExecConfig, HostConfig, HostConfigLogConfig, Mount, MountType,
+        MountVolumeOptions, NetworkConnectRequest, NetworkCreateRequest, NetworkingConfig,
+        PortBinding, RestartPolicy, RestartPolicyNameEnum,
     },
     query_parameters::{
         BuildImageOptionsBuilder, BuilderVersion, ContainerArchiveInfoOptionsBuilder,
@@ -28,7 +29,7 @@ use bollard::{
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use tokio::{
     sync::mpsc::{Sender, channel},
-    time::sleep,
+    time::{sleep, timeout},
 };
 
 /// Services share this network, so they can reach each other by name.
@@ -330,6 +331,48 @@ pub async fn transfer(
         remove_image(from, &image).await;
     }
     Ok(())
+}
+
+/// Runs a shell script in a running container. Fails with the last thing it printed.
+pub async fn run(
+    docker: &Docker,
+    container: &str,
+    script: &str,
+    env: Vec<String>,
+) -> Result<(), String> {
+    let work = async {
+        let config = ExecConfig {
+            cmd: Some(vec!["sh".into(), "-c".into(), script.into()]),
+            env: Some(env),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            ..Default::default()
+        };
+        let id = docker.create_exec(container, config).await?.id;
+        let mut text = String::new();
+        if let StartExecResults::Attached { mut output, .. } =
+            docker.start_exec(&id, None::<StartExecOptions>).await?
+        {
+            while let Some(part) = output.next().await {
+                text += &part?.to_string();
+            }
+        }
+        let code = docker.inspect_exec(&id).await?.exit_code;
+        Ok((code == Some(0), text))
+    };
+    match timeout(Duration::from_secs(30), work).await {
+        Ok(Ok((true, _))) => Ok(()),
+        Ok(Ok((false, text))) => {
+            let last = text.lines().rfind(|line| !line.trim().is_empty());
+            Err(last.unwrap_or("nothing").chars().take(300).collect())
+        }
+        Ok(Err(Error::DockerResponseServerError {
+            status_code: 404 | 409,
+            ..
+        })) => Err("it isn't running. Start it first.".into()),
+        Ok(Err(error)) => Err(explain(&error)),
+        Err(_) => Err("it took too long to answer.".into()),
+    }
 }
 
 async fn copy_image(from: &Docker, to: &Docker, image: &str) -> Result<(), Error> {

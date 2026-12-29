@@ -42,6 +42,8 @@ export type ServiceDetails = Service & {
   check_error: string | null
   /** Why moving it to another node failed. */
   move_error: string | null
+  /** The services that have databases on this one. */
+  used_by: string[]
   /** What was chosen for a game. */
   settings: Record<string, string>
   can_have_domain: boolean
@@ -97,6 +99,19 @@ export type Node = {
   address: string | null
   docker_version: string | null
   error: string | null
+}
+
+/** The databases a service has, and the database services that can hold more. */
+export type Databases = {
+  databases: {
+    id: number
+    name: string
+    host: string
+    /** Whether both are on the same node. */
+    reachable: boolean
+    connection: { label: string; value: string; secret: boolean }[]
+  }[]
+  hosts: { id: number; name: string }[]
 }
 
 export type ApiKey = {

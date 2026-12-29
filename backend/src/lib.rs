@@ -3,6 +3,7 @@ mod activity;
 mod allocations;
 mod api_keys;
 mod auth;
+mod databases;
 mod disk;
 mod docker;
 mod error;
@@ -124,6 +125,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/services/{id}/deploy", post(services::deploy))
         .route("/api/services/{id}/start", post(services::start))
         .route("/api/services/{id}/reinstall", post(services::reinstall))
+        .route(
+            "/api/services/{id}/databases",
+            get(databases::list).post(databases::create),
+        )
+        .route(
+            "/api/services/{id}/databases/{database}",
+            delete(databases::remove),
+        )
         .route("/api/services/{id}/move", post(services::move_to))
         .route("/api/services/{id}/suspend", post(services::suspend))
         .route("/api/services/{id}/unsuspend", post(services::unsuspend))

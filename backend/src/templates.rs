@@ -642,3 +642,30 @@ pub fn connection(template: &str, host: &str, port: i32, env: &Env) -> Vec<Detai
     ));
     details
 }
+
+/// How to use a database that a service has on a database service.
+pub fn database(template: &str, host: &str, port: i32, name: &str, password: &str) -> Vec<Detail> {
+    let scheme = if template == "postgres" {
+        "postgresql"
+    } else {
+        "mysql"
+    };
+    [
+        ("Host", host.to_owned(), false),
+        ("Port", port.to_string(), false),
+        ("Database", name.to_owned(), false),
+        ("Username", name.to_owned(), false),
+        ("Password", password.to_owned(), true),
+        (
+            "Connection URL",
+            format!("{scheme}://{name}:{password}@{host}:{port}/{name}"),
+            true,
+        ),
+    ]
+    .map(|(label, value, secret)| Detail {
+        label,
+        value,
+        secret,
+    })
+    .into()
+}

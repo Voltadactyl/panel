@@ -976,6 +976,92 @@ async fn services_can_be_suspended_and_reinstalled(db: PgPool) {
     remove(&admin, &uri).await;
 }
 
+#[sqlx::test]
+async fn services_get_their_own_databases(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let add = async |name: &str, template: &str| {
+        let new = json!({ "name": name, "template": template });
+        let (status, body) = admin.post("/api/services", new).await;
+        assert_eq!(status, StatusCode::CREATED);
+        body["id"].clone()
+    };
+    let game = add("game", "valkey").await;
+    let game_uri = format!("/api/services/{game}");
+    let uri = format!("{game_uri}/databases");
+    let hosts = [
+        ("postgres", add("pg", "postgres").await),
+        ("mariadb", add("maria", "mariadb").await),
+    ];
+    let (_, before) = admin.get(&uri).await;
+    assert_eq!(before["databases"], json!([]));
+    assert_eq!(before["hosts"].as_array().unwrap().len(), 2);
+
+    for (name, host) in [("Upper", &hosts[0].1), ("a'b", &hosts[0].1), ("ok", &game)] {
+        let new = json!({ "host_id": host, "name": name });
+        let (status, _) = admin.post(&uri, new).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+    }
+
+    for (kind, host) in &hosts {
+        let new = json!({ "host_id": host, "name": "data_1" });
+        let mut last = Default::default();
+        // It takes a while before a new database service accepts connections.
+        for _ in 0..120 {
+            last = admin.post(&uri, new.clone()).await;
+            if last.0 == StatusCode::CREATED {
+                break;
+            }
+            sleep(Duration::from_millis(500)).await;
+        }
+        assert_eq!(last.0, StatusCode::CREATED, "{kind}: {}", last.1);
+        let (status, _) = admin.post(&uri, new).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let (_, list) = admin.get(&uri).await;
+        let database = list["databases"].as_array().unwrap().last().unwrap();
+        assert_eq!(database["reachable"], true);
+        let url = database["connection"][5]["value"].as_str().unwrap();
+        let name = database["name"].as_str().unwrap();
+        let password = database["connection"][4]["value"].as_str().unwrap();
+        // Its user can use its own database, but not the others.
+        let sql = "CREATE TABLE t (n INT); INSERT INTO t VALUES (42); SELECT n FROM t";
+        let client = |database: &str| match *kind {
+            "postgres" => {
+                let own = url.rsplit_once('/').unwrap().0;
+                format!("psql -At {own}/{database} -c")
+            }
+            _ => format!("mariadb -N -h maria -u {name} -p{password} {database} -e"),
+        };
+        let printed = run_in(&db, host, &format!("{} '{sql}'", client(name))).await;
+        assert!(printed.trim().ends_with("42"), "{kind}: {printed}");
+        let other = format!("{} 'CREATE TABLE t (n INT)' && echo made", client("app"));
+        assert_eq!(run_in(&db, host, &other).await, "", "{kind}");
+
+        let (_, details) = admin.get(&format!("/api/services/{host}")).await;
+        assert_eq!(details["used_by"], json!(["game"]));
+        let again = format!("{} 'SELECT 1'", client(name));
+        assert_eq!(run_in(&db, host, &again).await.trim(), "1");
+
+        if *kind == "postgres" {
+            let one = format!("{uri}/{}", database["id"]);
+            assert_eq!(admin.delete(&one).await, StatusCode::NO_CONTENT);
+            assert_eq!(run_in(&db, host, &again).await, "");
+        } else {
+            // Without the database service, its databases can't be removed.
+            let stop = format!("/api/services/{host}/stop");
+            admin.post(&stop, json!({})).await;
+            assert_eq!(admin.delete(&game_uri).await, StatusCode::BAD_GATEWAY);
+            let start = format!("/api/services/{host}/start");
+            admin.post(&start, json!({})).await;
+            remove(&admin, &game_uri).await;
+            assert_eq!(run_in(&db, host, &again).await, "");
+        }
+    }
+    for (_, host) in &hosts {
+        remove(&admin, &format!("/api/services/{host}")).await;
+    }
+}
+
 /// Runs a command in a service's container and returns what it printed.
 async fn run_in(db: &PgPool, id: &Value, command: &str) -> String {
     let container: String = sqlx::query_scalar("SELECT container FROM services WHERE id = $1")

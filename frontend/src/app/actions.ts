@@ -206,6 +206,24 @@ export async function moveService(
   return finish(await authedApi(path, { method: "POST", body }), values)
 }
 
+export async function addDatabase(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const values = read(form)
+  const body = { host_id: Number(values.host_id), name: values.name }
+  const path = `/services/${Number(id)}/databases`
+  return finish(await authedApi(path, { method: "POST", body }), values)
+}
+
+export async function removeDatabase(
+  id: number,
+  database: number
+): Promise<FormState> {
+  const path = `/services/${Number(id)}/databases/${Number(database)}`
+  return finish(await authedApi(path, { method: "DELETE" }))
+}
+
 export async function removeService(id: number): Promise<FormState> {
   const result = await authedApi(`/services/${Number(id)}`, {
     method: "DELETE",

@@ -22,7 +22,7 @@ use crate::{
     AppState,
     activity::Log,
     auth::random_hex,
-    disk, docker,
+    databases, disk, docker,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
     nodes,
@@ -289,6 +289,8 @@ pub struct ServiceDetails {
     check_error: Option<String>,
     /// Why moving it to another node failed.
     move_error: Option<String>,
+    /// The services that have databases on this one.
+    used_by: Vec<String>,
     /// Databases and games don't speak HTTP, so they can't have a domain.
     can_have_domain: bool,
 }
@@ -372,6 +374,7 @@ pub async fn show(
         source.log.clone_from(log);
         source.error = None;
     }
+    let used_by = databases::used_by(&state, id).await?;
     let move_error = state.runtime.move_errors().get(&id).cloned();
     let check_error = state.runtime.check_errors().get(&id).cloned();
     let can_have_domain = can_have_domain(&row.template);
@@ -403,6 +406,7 @@ pub async fn show(
         source,
         check_error,
         move_error,
+        used_by,
         can_have_domain,
     }))
 }
@@ -1057,6 +1061,9 @@ pub async fn reinstall(
     tokio::spawn(async move {
         let work = async {
             docker::remove(&docker, &row.container).await?;
+            if let Err(error) = databases::forget(&state, id).await {
+                tracing::error!(%error, id, "couldn't forget the databases on a service");
+            }
             // Without an image, the first deploy hasn't worked yet, so there's nothing to run.
             if row.template == GITHUB && row.built_image.is_none() {
                 return Ok(());
@@ -1340,6 +1347,7 @@ pub async fn remove(
     let row = find(&state, id).await?;
     let docker = state.nodes.docker(row.node_id).await?;
     let _claim = state.runtime.claim(id, "removing")?;
+    databases::remove_all(&state, id).await?;
     docker::remove(&docker, &row.container)
         .await
         .map_err(ApiError::internal)?;
