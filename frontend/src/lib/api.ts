@@ -73,7 +73,8 @@ export type Game = {
   settings: {
     name: string
     label: string
-    kind: "text" | "number" | { choice: [value: string, label: string][] }
+    kind:
+      "text" | "number" | "names" | { choice: [value: string, label: string][] }
     default: string
     hint: string | null
   }[]

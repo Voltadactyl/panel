@@ -677,10 +677,10 @@ async fn services_are_built_from_a_repository(db: PgPool) {
     push(&repo, &[("Dockerfile", crash)]);
     admin.post(&deploy, json!({})).await;
     let failed = deployed(&admin, &uri).await;
-    let error = failed["source"]["error"].as_str().unwrap();
+    let error = failed["source"]["error"].to_string();
     assert!(
         error.contains("stopped right after") && error.contains("no luck"),
-        "{error}"
+        "{failed}"
     );
     assert_eq!(failed["status"], "running");
     assert!(logs().await.contains("two on 3000"));
@@ -861,6 +861,68 @@ async fn a_service_runs_from_start_to_removal(db: PgPool) {
 
     assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
     assert_eq!(admin.get(&uri).await.0, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn servers_behind_a_proxy_have_no_public_port(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let node = admin.get("/api/nodes").await.1[0]["id"].clone();
+    let ports = json!({ "ports": "31401-31402" });
+    admin
+        .post(&format!("/api/nodes/{node}/allocations"), ports)
+        .await;
+    let new = |name: &str, template: &str, settings: Value| {
+        json!({ "name": name, "template": template, "public_port": 31401, "accept_eula": true,
+                "settings": settings })
+    };
+    let proxied = json!({ "ONLINE_MODE": "FALSE", "TYPE": "FOLIA" });
+    let (status, body) = admin
+        .post("/api/services", new("lobby", "minecraft", proxied))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let lobby = format!("/api/services/{}", body["id"]);
+    let service = admin.get(&lobby).await.1;
+    assert_eq!(service["public_port"], Value::Null);
+    assert_eq!(service["connection"][0]["value"], "lobby");
+
+    let bad = json!({ "SERVERS": "lobby; Survival" });
+    let (status, _) = admin.post("/api/services", new("p", "velocity", bad)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    for (template, file) in [("velocity", "velocity.toml"), ("bungeecord", "config.yml")] {
+        // The port is free, because the server behind the proxy didn't take it.
+        let servers = json!({ "SERVERS": "lobby, survival" });
+        let (status, body) = admin
+            .post("/api/services", new("proxy", template, servers))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let config = format!("cat /server/{file}");
+        let mut text = String::new();
+        for _ in 0..150 {
+            text = run_in(&db, &body["id"], &config).await;
+            if text.contains("survival:25565") {
+                break;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        assert!(
+            text.contains("lobby:25565") && text.contains("survival:25565"),
+            "{text}"
+        );
+        assert!(!text.contains("minecraft:25565"), "{text}");
+        remove(&admin, &format!("/api/services/{}", body["id"])).await;
+    }
+    remove(&admin, &lobby).await;
+}
+
+/// Removes a service, which only works once it's done starting.
+async fn remove(admin: &Client, uri: &str) {
+    for _ in 0..200 {
+        if admin.delete(uri).await == StatusCode::NO_CONTENT {
+            return;
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+    panic!("{uri} couldn't be removed");
 }
 
 /// Runs a command in a service's container and returns what it printed.

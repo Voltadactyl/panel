@@ -52,6 +52,8 @@ pub struct Setting {
 enum Kind {
     Text,
     Number,
+    /// The names of services, with spaces or commas between them.
+    Names,
     /// Values with their labels.
     Choice(&'static [(&'static str, &'static str)]),
 }
@@ -61,6 +63,15 @@ impl Setting {
         match self.kind {
             Kind::Text => {
                 (1..=60).contains(&value.chars().count()) && !value.contains(char::is_control)
+            }
+            Kind::Names => {
+                value.len() <= 500
+                    && !value.starts_with(',')
+                    && !value.ends_with(',')
+                    && value.split([' ', ',']).all(|name| {
+                        name.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    })
             }
             Kind::Number => value.parse().is_ok_and(|n: u16| (1..=1000).contains(&n)),
             Kind::Choice(choices) => choices.iter().any(|(choice, _)| *choice == value),
@@ -92,6 +103,28 @@ const fn max_players(default: &'static str) -> Setting {
         hint: None,
     }
 }
+
+/// Set to FALSE on Minecraft servers that players join through a proxy.
+const ONLINE_MODE: &str = "ONLINE_MODE";
+
+/// What Velocity, BungeeCord and Waterfall have in common.
+const PROXY: Game = Game {
+    ports: &["25565/tcp"],
+    memory_mb: 1024,
+    eula: None,
+    settings: &[Setting {
+        name: "SERVERS",
+        label: "Servers",
+        kind: Kind::Names,
+        default: "minecraft",
+        hint: Some(
+            "The names of your Minecraft servers on the same node, such as lobby survival. Players start on the first one. On each of them, let players join through a proxy.",
+        ),
+    }],
+    console: Some(
+        "Send commands with echo, such as echo glist > /tmp/console. The answer appears in the logs.",
+    ),
+};
 
 pub const TEMPLATES: &[Template] = &[
     Template {
@@ -202,10 +235,16 @@ pub const TEMPLATES: &[Template] = &[
                     label: "Server type",
                     kind: Kind::Choice(&[
                         ("PAPER", "Paper, for plugins"),
+                        ("FOLIA", "Folia, for many players spread out"),
+                        ("PURPUR", "Purpur, for plugins"),
+                        ("PUFFERFISH", "Pufferfish, for plugins"),
+                        ("LEAF", "Leaf, for plugins"),
                         ("VANILLA", "Vanilla"),
                         ("FABRIC", "Fabric, for mods"),
+                        ("QUILT", "Quilt, for mods"),
                         ("FORGE", "Forge, for mods"),
                         ("NEOFORGE", "NeoForge, for mods"),
+                        ("MOHIST", "Mohist, for mods and plugins"),
                     ]),
                     default: "PAPER",
                     hint: None,
@@ -215,13 +254,54 @@ pub const TEMPLATES: &[Template] = &[
                     label: "Minecraft version",
                     kind: Kind::Text,
                     default: "LATEST",
-                    hint: Some("LATEST, or a version such as 1.21.4"),
+                    hint: Some(
+                        "LATEST, or a version such as 1.21.4. Some server types don't have the newest version yet.",
+                    ),
                 },
                 DIFFICULTY,
                 max_players("20"),
+                Setting {
+                    name: ONLINE_MODE,
+                    label: "Players join",
+                    kind: Kind::Choice(&[("TRUE", "Directly"), ("FALSE", "Through a proxy")]),
+                    default: "TRUE",
+                    hint: Some(
+                        "Behind Velocity, BungeeCord or Waterfall, it has no public port. This works by itself with the server types for plugins. Others need a mod for it.",
+                    ),
+                },
             ],
             console: Some("Type rcon-cli to open the server console."),
         }),
+    },
+    Template {
+        id: "velocity",
+        name: "Velocity",
+        description: "Connects several Minecraft servers",
+        kind: "game",
+        image: "itzg/mc-proxy:latest",
+        port: 25565,
+        data: Some("/server"),
+        game: Some(PROXY),
+    },
+    Template {
+        id: "bungeecord",
+        name: "BungeeCord",
+        description: "The original Minecraft proxy",
+        kind: "game",
+        image: "itzg/mc-proxy:latest",
+        port: 25565,
+        data: Some("/server"),
+        game: Some(PROXY),
+    },
+    Template {
+        id: "waterfall",
+        name: "Waterfall",
+        description: "BungeeCord fork, no longer developed",
+        kind: "game",
+        image: "itzg/mc-proxy:latest",
+        port: 25565,
+        data: Some("/server"),
+        game: Some(PROXY),
     },
     Template {
         id: "minecraft-bedrock",
@@ -362,6 +442,11 @@ pub fn new_env(template: &str) -> Result<Env, ApiError> {
             ("N8N_LISTEN_ADDRESS", "0.0.0.0".into()),
         ],
         "minecraft" => vec![("EULA", "TRUE".into())],
+        "velocity" | "bungeecord" | "waterfall" => vec![
+            ("TYPE", template.to_uppercase()),
+            // Where its health check looks.
+            ("SERVER_PORT", "25565".into()),
+        ],
         "minecraft-bedrock" => vec![
             ("EULA", "TRUE".into()),
             // Otherwise it refuses every player until they're on a list.
@@ -398,6 +483,12 @@ pub fn read_settings(game: &Game, chosen: &Env) -> Result<Env, ApiError> {
         .collect()
 }
 
+/// Whether players join this server through a proxy. It then believes what the proxy says about
+/// who they are, so it can't have a public port.
+pub fn is_behind_proxy(env: &Env) -> bool {
+    env.get(ONLINE_MODE).is_some_and(|mode| mode == "FALSE")
+}
+
 /// What a service needs to know about how it's reached and what it may use.
 pub fn derived_env(
     template: &str,
@@ -417,7 +508,7 @@ pub fn derived_env(
             }
         }
         // Java needs some memory besides this.
-        "minecraft" => {
+        "minecraft" | "velocity" | "bungeecord" | "waterfall" => {
             if let Some(limit) = memory_mb {
                 env.insert("MEMORY".into(), format!("{}M", limit / 4 * 3));
             }
@@ -439,6 +530,9 @@ pub fn derived_env(
 /// The program to run instead of the image's own, for images that need some preparation.
 pub fn entrypoint(template: &str) -> Option<Vec<String>> {
     let script = match template {
+        "minecraft" => include_str!("scripts/minecraft.sh"),
+        "velocity" => include_str!("scripts/velocity.sh"),
+        "bungeecord" | "waterfall" => include_str!("scripts/bungeecord.sh"),
         // It only saves the world when told to exit in its console, so do that when stopping.
         "terraria" => {
             "cp -n /plugins/* ServerPlugins/; \
@@ -495,10 +589,11 @@ pub fn connection(template: &str, host: &str, port: i32, env: &Env) -> Vec<Detai
     };
     let get = |key: &str| env.get(key).map_or("", String::as_str);
 
-    if find(template).is_some_and(|template| template.game.is_some()) {
-        return vec![];
-    }
     let mut details = vec![plain("Host", host), plain("Port", &port.to_string())];
+    if find(template).is_some_and(|template| template.game.is_some()) {
+        details.retain(|_| is_behind_proxy(env));
+        return details;
+    }
     let (scheme, user, password, database, root) = match template {
         "postgres" => (
             "postgresql",

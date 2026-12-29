@@ -65,6 +65,7 @@ async function Content({ params }: Props) {
     ? templates.data.find(({ id }) => id === service.template)
     : undefined
   const isGame = template?.kind === "game"
+  const isBehindProxy = service.settings.ONLINE_MODE === "FALSE"
 
   return (
     <>
@@ -162,9 +163,11 @@ async function Content({ params }: Props) {
         <section>
           <h2 className="text-xl font-bold">Connection</h2>
           <p className="mt-1 mb-3 text-muted-foreground">
-            {isGame
-              ? "Where players join."
-              : "For other services on the same node."}
+            {isBehindProxy
+              ? "For the proxy, which finds this server by its name."
+              : isGame
+                ? "Where players join."
+                : "For other services on the same node."}
           </p>
           <dl className="border-t">
             {service.connection.map((detail) => (
@@ -180,29 +183,31 @@ async function Content({ params }: Props) {
           </dl>
         </section>
 
-        <section>
-          <h2 className="text-xl font-bold">Access</h2>
-          <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
-            {service.can_have_domain || isGame
-              ? "How people reach this service. Saving restarts it."
-              : "How to reach this database from outside the server. Saving restarts it."}
-          </p>
-          <ActionForm
-            action={saveAccess.bind(null, id)}
-            submitLabel="Save and restart"
-            savedMessage="Saved"
-            className="max-w-md"
-          >
-            <AccessFields
-              withDomain={service.can_have_domain}
-              isGame={isGame}
-              domain={service.domain}
-              publicPort={service.public_port}
-              node={service.node_id}
-              allocations={allocations.ok ? allocations.data : []}
-            />
-          </ActionForm>
-        </section>
+        {!isBehindProxy && (
+          <section>
+            <h2 className="text-xl font-bold">Access</h2>
+            <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+              {service.can_have_domain || isGame
+                ? "How people reach this service. Saving restarts it."
+                : "How to reach this database from outside the server. Saving restarts it."}
+            </p>
+            <ActionForm
+              action={saveAccess.bind(null, id)}
+              submitLabel="Save and restart"
+              savedMessage="Saved"
+              className="max-w-md"
+            >
+              <AccessFields
+                withDomain={service.can_have_domain}
+                isGame={isGame}
+                domain={service.domain}
+                publicPort={service.public_port}
+                node={service.node_id}
+                allocations={allocations.ok ? allocations.data : []}
+              />
+            </ActionForm>
+          </section>
+        )}
 
         <section>
           <h2 className="text-xl font-bold">Settings</h2>

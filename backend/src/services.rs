@@ -28,6 +28,7 @@ use crate::{
 };
 
 /// Something the panel is doing to a service, or the reason that starting it failed.
+#[derive(Clone)]
 enum Work {
     Busy(&'static str),
     Failed(String),
@@ -193,8 +194,8 @@ impl Row {
         }
     }
 
-    fn describe(self, runtime: &Runtime, states: Option<&HashMap<String, String>>) -> Service {
-        let (status, error) = match runtime.work().get(&self.id) {
+    fn describe(self, work: Option<&Work>, states: Option<&HashMap<String, String>>) -> Service {
+        let (status, error) = match work {
             Some(Work::Busy(doing)) => (*doing, None),
             Some(Work::Failed(message)) => ("failed", Some(message.clone())),
             None => match states {
@@ -296,6 +297,8 @@ async fn states(state: &AppState, node: i64) -> Option<HashMap<String, String>> 
 
 /// What every account can see. Error messages can hold details, so they're for admins.
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Service>>, ApiError> {
+    // Read before the rest, so that what just finished isn't shown with details from before.
+    let work = state.runtime.work().clone();
     let query = format!("SELECT {COLUMNS} FROM services ORDER BY name");
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .fetch_all(&state.db)
@@ -310,9 +313,10 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Service>>, A
         rows.into_iter()
             .map(|row| {
                 let states = states.get(&row.node_id).and_then(Option::as_ref);
+                let id = row.id;
                 Service {
                     error: None,
-                    ..row.describe(&state.runtime, states)
+                    ..row.describe(work.get(&id), states)
                 }
             })
             .collect(),
@@ -323,6 +327,8 @@ pub async fn show(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<ServiceDetails>, ApiError> {
+    // Read before the rest, so that what just finished isn't shown with details from before.
+    let work = state.runtime.work().get(&id).cloned();
     let row = find(&state, id).await?;
     let query = format!("SELECT {SOURCE} FROM sources WHERE service_id = $1");
     let mut source: Option<Source> = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -350,7 +356,7 @@ pub async fn show(
     let cpus = row.cpu_millis.map(|millis| f64::from(millis) / 1000.0);
     let (node_id, node_host) = (row.node_id, row.node_host.clone());
     Ok(Json(ServiceDetails {
-        service: row.describe(&state.runtime, states.as_ref()),
+        service: row.describe(work.as_ref(), states.as_ref()),
         node_id,
         node_host,
         connection,
@@ -396,15 +402,21 @@ impl Access {
         &self,
         state: &AppState,
         template: &str,
+        env: &Env,
         node: i64,
     ) -> Result<(Option<i32>, Option<String>), ApiError> {
         if self.public_port == Some(0) {
             return Err(ApiError::Invalid("Enter a public port from 1 to 65535."));
         }
-        if self.public_port.is_none() && game(template).is_some() {
-            return Err(ApiError::Invalid(
-                "Choose a public port, so that players can join.",
-            ));
+        if game(template).is_some() {
+            if templates::is_behind_proxy(env) {
+                return Ok((None, None));
+            }
+            if self.public_port.is_none() {
+                return Err(ApiError::Invalid(
+                    "Choose a public port, so that players can join.",
+                ));
+            }
         }
         let domain = read_domain(&self.domain)?;
         if domain.is_some() {
@@ -617,7 +629,7 @@ pub async fn create(
     let (image, port, env) = new.settings()?;
     let (memory_mb, cpu_millis) = new.limits.check()?;
     let node = new.node_id.unwrap_or(state.nodes.local);
-    let (public_port, domain) = new.access.check(&state, &new.template, node).await?;
+    let (public_port, domain) = new.access.check(&state, &new.template, &env, node).await?;
     state.nodes.docker(node).await?;
     let source = if new.template == GITHUB {
         Some(new.source.check(String::new()).await?)
@@ -980,7 +992,9 @@ pub async fn set_access(
     Json(access): Json<Access>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    let (public_port, domain) = access.check(&state, &row.template, row.node_id).await?;
+    let (public_port, domain) = access
+        .check(&state, &row.template, &row.env, row.node_id)
+        .await?;
     if (public_port, &domain) == (row.public_port, &row.domain) {
         return Ok(StatusCode::NO_CONTENT);
     }
@@ -1032,6 +1046,9 @@ pub async fn set_settings(
         row.memory_mb = memory_mb;
         row.cpu_millis = cpu_millis;
         row.env.0 = env;
+        if templates::is_behind_proxy(&row.env) {
+            row.public_port = None;
+        }
     })
     .await
 }

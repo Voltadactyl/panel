@@ -96,7 +96,7 @@ export function GameFields({
         autoComplete="off"
         {...(kind === "number"
           ? { type: "number", min: 1, max: 1000 }
-          : { maxLength: 60 })}
+          : { maxLength: kind === "names" ? 500 : 60 })}
       />
     )
   })
