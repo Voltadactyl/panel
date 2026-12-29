@@ -29,6 +29,9 @@ export type ServiceDetails = Service & {
   node_host: string | null
   memory_mb: number | null
   cpus: number | null
+  disk_mb: number | null
+  /** In bytes, once the panel has measured it. */
+  disk_used: number | null
   /** The environment as NAME=value lines, if you can choose it. */
   variables: string | null
   source: Source | null

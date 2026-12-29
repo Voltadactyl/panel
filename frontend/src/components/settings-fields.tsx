@@ -1,13 +1,19 @@
 import { Choice, Field, SelectField, TextField } from "@/components/action-form"
 import type { Game, Source } from "@/lib/api"
+import { formatBytes } from "@/lib/format"
 
 /** How much of its node a service may use. */
 export function LimitFields({
   memory,
   cpus,
+  disk,
+  diskUsed,
 }: {
   memory?: number | null
   cpus?: number | null
+  disk?: number | null
+  /** In bytes. */
+  diskUsed?: number | null
 }) {
   return (
     <div className="grid gap-5 sm:grid-cols-2">
@@ -29,6 +35,15 @@ export function LimitFields({
         placeholder="No limit"
         defaultValue={cpus ? String(cpus) : undefined}
         hint="0.5 is half a core. A service that needs more gets slower."
+      />
+      <Field
+        label="Disk limit in MB"
+        name="disk_mb"
+        type="number"
+        min={64}
+        placeholder="No limit"
+        defaultValue={disk ? String(disk) : undefined}
+        hint={`${diskUsed ? `Uses ${formatBytes(diskUsed)} now. ` : ""}The panel checks this every minute and stops a service that uses more.`}
       />
     </div>
   )

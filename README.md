@@ -49,7 +49,7 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 
 - **Game servers:** Minecraft, Terraria and Factorio need a public port, which you add on the node's page first.
 - **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token, which is stored unencrypted in the panel's database.
-- **Limits:** each service can have a memory and CPU limit. Builds don't count towards them.
+- **Limits:** each service can have a memory, CPU and disk limit. The panel measures disk space every minute and stops a service that uses more, so it can go over for a moment. Builds don't count towards the limits.
 - **Between services:** services on the same node share a private network and connect using each other's names.
 - **Domains:** apps and your own images can have a domain with HTTPS. This uses the proxy that comes with Dokploy, so it needs Dokploy on the server the service runs on. Point the domain to that server with an A record first.
 - **Public ports:** any service can also have a port that's open to the whole internet, without HTTPS. Without a domain or a public port, a service is private.

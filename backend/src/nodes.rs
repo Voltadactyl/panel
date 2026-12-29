@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -76,6 +77,19 @@ impl Nodes {
                     "The panel can't reach Docker. Check that /var/run/docker.sock is mounted.",
                 )
             })
+    }
+
+    /// The socket of a node's Docker on the panel's own server.
+    pub async fn socket(&self, node: i64) -> Option<PathBuf> {
+        if node == self.local {
+            let host = std::env::var("DOCKER_HOST").ok();
+            let path = host.as_deref().unwrap_or("unix:///var/run/docker.sock");
+            return path.strip_prefix("unix://").map(Into::into);
+        }
+        let Some(Remote::Online(_, tunnel)) = self.remote().get(&node).cloned() else {
+            return None;
+        };
+        Some(tunnel.lock().await.socket.clone())
     }
 
     /// Why a node is offline, if the panel knows.

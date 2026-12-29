@@ -108,6 +108,7 @@ function readLimits(values: Record<string, string>) {
   return {
     memory_mb: number(values.memory_mb),
     cpus: number(values.cpus),
+    disk_mb: number(values.disk_mb),
   }
 }
 

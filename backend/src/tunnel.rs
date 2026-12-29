@@ -33,7 +33,8 @@ pub struct Tunnel {
     pub docker: Docker,
     pub known_hosts: String,
     ssh: Child,
-    socket: PathBuf,
+    /// Where the node's Docker is on this server.
+    pub socket: PathBuf,
 }
 
 impl Tunnel {

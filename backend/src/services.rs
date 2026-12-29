@@ -21,7 +21,7 @@ use tokio::{sync::Mutex as AsyncMutex, time::timeout};
 use crate::{
     AppState,
     auth::random_hex,
-    docker,
+    disk, docker,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
     templates::{self, Detail, Env},
@@ -41,6 +41,8 @@ pub struct Runtime {
     builds: Mutex<HashMap<i64, String>>,
     /// Builds take turns, because they can use everything a server has.
     build_turn: AsyncMutex<()>,
+    /// The disk space that each container uses, in bytes.
+    disks: Mutex<HashMap<String, u64>>,
     /// Why the panel couldn't look for new commits.
     check_errors: Mutex<HashMap<i64, String>>,
 }
@@ -63,6 +65,10 @@ impl Runtime {
         self.check_errors
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn disks(&self) -> MutexGuard<'_, HashMap<String, u64>> {
+        self.disks.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     fn report(&self, id: i64, text: &str) {
@@ -115,7 +121,7 @@ impl Drop for Claim {
 }
 
 const COLUMNS: &str = "id, name, template, image, port, public_port, domain, env, container,
-                       memory_mb, cpu_millis, node_id,
+                       memory_mb, cpu_millis, disk_mb, node_id,
                        (SELECT name FROM nodes WHERE nodes.id = node_id) AS node_name,
                        (SELECT host FROM nodes WHERE nodes.id = node_id) AS node_host,
                        (SELECT image FROM sources WHERE service_id = services.id) AS built_image,
@@ -134,6 +140,7 @@ struct Row {
     container: String,
     memory_mb: Option<i32>,
     cpu_millis: Option<i32>,
+    disk_mb: Option<i32>,
     node_id: i64,
     node_name: String,
     node_host: Option<String>,
@@ -244,6 +251,9 @@ pub struct ServiceDetails {
     connection: Vec<Detail>,
     memory_mb: Option<i32>,
     cpus: Option<f64>,
+    disk_mb: Option<i32>,
+    /// How much disk space it uses, in bytes. Measured about once a minute.
+    disk_used: Option<u64>,
     /// The environment as NAME=value lines, if it's not up to the template.
     variables: Option<String>,
     /// What was chosen for a game, by the names of its settings.
@@ -335,6 +345,8 @@ pub async fn show(
     });
     let variables = is_custom(&row.template).then(|| write_variables(&row.env));
     let memory_mb = row.memory_mb;
+    let disk_mb = row.disk_mb;
+    let disk_used = state.runtime.disks().get(&row.container).copied();
     let cpus = row.cpu_millis.map(|millis| f64::from(millis) / 1000.0);
     let (node_id, node_host) = (row.node_id, row.node_host.clone());
     Ok(Json(ServiceDetails {
@@ -344,6 +356,8 @@ pub async fn show(
         connection,
         memory_mb,
         cpus,
+        disk_mb,
+        disk_used,
         variables,
         settings,
         source,
@@ -465,11 +479,15 @@ fn taken(error: sqlx::Error) -> ApiError {
 pub struct Limits {
     memory_mb: Option<i32>,
     cpus: Option<f64>,
+    disk_mb: Option<i32>,
 }
 
 impl Limits {
     /// The memory in MB and thousandths of CPU cores to save.
     fn check(&self) -> Result<(Option<i32>, Option<i32>), ApiError> {
+        if self.disk_mb.is_some_and(|mb| mb < 64) {
+            return Err(ApiError::Invalid("Use a disk limit of at least 64 MB."));
+        }
         if self
             .memory_mb
             .is_some_and(|mb| !(64..=16 * 1024 * 1024).contains(&mb))
@@ -610,8 +628,8 @@ pub async fn create(
     let container = format!("voltadactyl-{}-{}", new.name, random_hex(4)?);
     let query = format!(
         "INSERT INTO services (name, template, image, port, public_port, domain, env, container, node_id,
-                               memory_mb, cpu_millis)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING {COLUMNS}"
+                               memory_mb, cpu_millis, disk_mb)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING {COLUMNS}"
     );
     let mut transaction = state.db.begin().await?;
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -626,6 +644,7 @@ pub async fn create(
         .bind(node)
         .bind(memory_mb)
         .bind(cpu_millis)
+        .bind(new.limits.disk_mb)
         .fetch_one(&mut *transaction)
         .await
         .map_err(taken)?;
@@ -854,6 +873,76 @@ async fn check_commit(state: &AppState, watched: Watched) {
     }
 }
 
+/// Measures the disk space of every service, and stops the ones that went over their limit.
+pub async fn limit_disks(state: AppState) {
+    loop {
+        if let Err(error) = check_disks(&state).await {
+            tracing::error!(?error, "couldn't check disk space");
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+async fn check_disks(state: &AppState) -> Result<(), ApiError> {
+    let query = format!("SELECT {COLUMNS} FROM services");
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .fetch_all(&state.db)
+        .await?;
+    let mut nodes: HashMap<i64, Vec<Row>> = HashMap::new();
+    for row in rows {
+        nodes.entry(row.node_id).or_default().push(row);
+    }
+    let check = async |(node, rows): (i64, Vec<Row>)| {
+        let Some(socket) = state.nodes.socket(node).await else {
+            return;
+        };
+        let used = match disk::measure(&socket).await {
+            Ok(used) => used,
+            Err(error) => {
+                tracing::warn!(%error, node, "couldn't measure disk space");
+                return;
+            }
+        };
+        for row in rows {
+            let Some(usage) = used.get(&row.container) else {
+                state.runtime.disks().remove(&row.container);
+                continue;
+            };
+            state
+                .runtime
+                .disks()
+                .insert(row.container.clone(), usage.bytes);
+            let used = usage.bytes / (1024 * 1024);
+            let limit = row
+                .disk_mb
+                .filter(|&limit| usage.is_running && used > limit.unsigned_abs().into());
+            if let Some(limit) = limit {
+                stop_full(state, &row, used, limit).await;
+            }
+        }
+    };
+    join_all(nodes.into_iter().map(check)).await;
+    Ok(())
+}
+
+async fn stop_full(state: &AppState, row: &Row, used: u64, limit: i32) {
+    // If it's busy, the next round gets it.
+    let Ok(claim) = state.runtime.claim(row.id, "stopping") else {
+        return;
+    };
+    let Ok(docker) = state.nodes.docker(row.node_id).await else {
+        return;
+    };
+    let options = None::<StopContainerOptions>;
+    match docker.stop_container(&row.container, options).await {
+        Ok(_) => claim.fail(format!(
+            "It used {used} MB of disk space and its limit is {limit} MB, so the panel stopped it. \
+             Raise the limit, or start it and free up space within a minute."
+        )),
+        Err(error) => tracing::error!(%error, id = row.id, "couldn't stop a full service"),
+    }
+}
+
 /// Downloading an image can take minutes, so the request doesn't wait for it.
 fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
     if row.template == GITHUB && row.built_image.is_none() {
@@ -927,6 +1016,14 @@ pub async fn set_settings(
     };
     if let Some(game) = game(&row.template) {
         env.extend(templates::read_settings(game, &new.settings)?);
+    }
+    // The panel checks this one itself, so the container can stay.
+    if new.limits.disk_mb != row.disk_mb {
+        sqlx::query("UPDATE services SET disk_mb = $2 WHERE id = $1")
+            .bind(id)
+            .bind(new.limits.disk_mb)
+            .execute(&state.db)
+            .await?;
     }
     if (memory_mb, cpu_millis, &env) == (row.memory_mb, row.cpu_millis, &row.env.0) {
         return Ok(StatusCode::NO_CONTENT);

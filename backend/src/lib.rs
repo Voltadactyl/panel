@@ -1,6 +1,7 @@
 mod account;
 mod allocations;
 mod auth;
+mod disk;
 mod docker;
 mod error;
 mod github;
@@ -63,6 +64,11 @@ pub async fn watch_nodes(state: AppState) {
 /// Deploys new commits of services that are built from GitHub. Runs until the panel stops.
 pub async fn watch_github(state: AppState) {
     services::deploy_new_commits(state).await;
+}
+
+/// Stops services that use too much disk space. Runs until the panel stops.
+pub async fn watch_disks(state: AppState) {
+    services::limit_disks(state).await;
 }
 
 pub fn router(state: AppState) -> Router {

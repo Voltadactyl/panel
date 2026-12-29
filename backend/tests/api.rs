@@ -17,7 +17,7 @@ use tokio::{
 };
 use tokio_tungstenite::connect_async;
 use tower::ServiceExt;
-use voltadactyl::{AppState, router};
+use voltadactyl::{AppState, router, watch_disks};
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -29,15 +29,23 @@ struct Client {
 
 impl Client {
     async fn new(db: PgPool) -> Self {
+        Self::with(&AppState::new(db).await.unwrap())
+    }
+
+    fn with(state: &AppState) -> Self {
         Self {
-            api: router(AppState::new(db).await.unwrap()),
+            api: router(state.clone()),
             token: None,
         }
     }
 
     /// A client logged in as the first account, "admin".
     async fn admin(db: PgPool) -> Self {
-        let mut client = Self::new(db).await;
+        Self::new(db).await.set_up().await
+    }
+
+    async fn set_up(self) -> Self {
+        let mut client = self;
         let (status, body) = client.post("/api/setup", account("admin")).await;
         assert_eq!(status, StatusCode::CREATED);
         client.token = Some(body["token"].as_str().unwrap().into());
@@ -853,6 +861,70 @@ async fn a_service_runs_from_start_to_removal(db: PgPool) {
 
     assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
     assert_eq!(admin.get(&uri).await.0, StatusCode::NOT_FOUND);
+}
+
+/// Runs a command in a service's container and returns what it printed.
+async fn run_in(db: &PgPool, id: &Value, command: &str) -> String {
+    let container: String = sqlx::query_scalar("SELECT container FROM services WHERE id = $1")
+        .bind(id.as_i64())
+        .fetch_one(db)
+        .await
+        .unwrap();
+    let done = std::process::Command::new("docker")
+        .args(["exec", &container, "sh", "-c", command])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&done.stdout).into_owned()
+}
+
+#[sqlx::test]
+async fn a_service_with_a_full_disk_is_stopped(db: PgPool) {
+    let state = AppState::new(db.clone()).await.unwrap();
+    let admin = Client::with(&state).set_up().await;
+    let new = |mb: i32| json!({ "name": "full", "template": "valkey", "disk_mb": mb });
+    let (status, _) = admin.post("/api/services", new(1)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, created) = admin.post("/api/services", new(64)).await;
+    let uri = format!("/api/services/{}", created["id"]);
+    wait_until_ready(&admin, &uri).await;
+    let watch = tokio::spawn(watch_disks(state.clone()));
+    for _ in 0..100 {
+        if admin.get(&uri).await.1["disk_used"] != Value::Null {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    watch.abort();
+    let service = wait_for(&admin, &uri, "running").await;
+    assert!(
+        service["disk_used"].as_u64().unwrap() < 64 << 20,
+        "{service}"
+    );
+
+    run_in(
+        &db,
+        &created["id"],
+        "dd if=/dev/zero of=/data/big bs=1M count=70",
+    )
+    .await;
+    let watch = tokio::spawn(watch_disks(state));
+    let service = wait_for(&admin, &uri, "failed").await;
+    watch.abort();
+    assert!(
+        service["error"]
+            .as_str()
+            .unwrap()
+            .contains("limit is 64 MB")
+    );
+
+    // A higher limit is saved without a restart, and then it can run again.
+    let limits = json!({ "disk_mb": 500 });
+    let (status, _) = admin.put(&format!("{uri}/settings"), limits).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    admin.post(&format!("{uri}/start"), json!({})).await;
+    let service = wait_for(&admin, &uri, "running").await;
+    assert_eq!(service["disk_mb"], 500);
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
 }
 
 #[sqlx::test]

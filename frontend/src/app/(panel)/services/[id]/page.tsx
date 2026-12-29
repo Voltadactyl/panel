@@ -226,7 +226,12 @@ async function Content({ params }: Props) {
                 values={service.settings}
               />
             )}
-            <LimitFields memory={service.memory_mb} cpus={service.cpus} />
+            <LimitFields
+              memory={service.memory_mb}
+              cpus={service.cpus}
+              disk={service.disk_mb}
+              diskUsed={service.disk_used}
+            />
           </ActionForm>
         </section>
 

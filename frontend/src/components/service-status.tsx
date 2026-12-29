@@ -9,7 +9,7 @@ const STATUSES: Record<Status, { label: string; dot: string }> = {
   removing: { label: "Removing…", dot: "bg-primary animate-pulse" },
   stopped: { label: "Stopped", dot: "border-2 border-muted-foreground" },
   crashing: { label: "Keeps crashing", dot: "bg-destructive" },
-  failed: { label: "Couldn't start", dot: "bg-destructive" },
+  failed: { label: "Failed", dot: "bg-destructive" },
   unknown: { label: "Unreachable", dot: "border-2 border-muted-foreground" },
 }
 
