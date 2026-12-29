@@ -17,10 +17,16 @@ ENV NODE_ENV=production VOLTADACTYL_DB=/data/voltadactyl.db
 COPY --from=backend /src/target/release/voltadactyl /usr/local/bin/
 COPY --from=frontend /src/.next/standalone ./
 COPY --from=frontend /src/.next/static ./.next/static
-COPY docker/start.sh /usr/local/bin/start.sh
-RUN mkdir /data && chown node:node /data /app/.next
-USER node
+RUN chown node:node /app/.next
 VOLUME /data
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["node", "-e", "Promise.all(['http://127.0.0.1:3000/', 'http://127.0.0.1:4000/api/health'].map((url) => fetch(url))).then((all) => process.exit(all.every((r) => r.ok) ? 0 : 1), () => process.exit(1))"]
-CMD ["bash", "/usr/local/bin/start.sh"]
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s CMD ["node", "-e", "Promise.all(['http://127.0.0.1:3000/', 'http://127.0.0.1:4000/api/health'].map((url) => fetch(url))).then((all) => process.exit(all.every((r) => r.ok) ? 0 : 1), () => process.exit(1))"]
+# Mounted volumes are often owned by root, so fix /data first and then drop to the node user.
+# Runs the backend and frontend together, and stops the container if either exits.
+SHELL ["bash", "-c"]
+CMD chown -R node:node /data && exec setpriv --reuid=node --regid=node --init-groups bash -c ' \
+  stop() { kill -INT $(jobs -p) 2>/dev/null; wait; }; \
+  trap "stop; exit 0" TERM INT; \
+  voltadactyl & \
+  HOSTNAME=0.0.0.0 PORT=3000 node server.js & \
+  wait -n; stop; exit 1'
