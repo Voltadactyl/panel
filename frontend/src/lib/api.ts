@@ -96,6 +96,14 @@ export type Node = {
   error: string | null
 }
 
+export type ApiKey = {
+  id: number
+  name: string
+  read_only: boolean
+  created_at: number
+  last_used_at: number | null
+}
+
 export type Activity = {
   entries: {
     id: number

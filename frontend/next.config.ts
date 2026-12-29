@@ -11,6 +11,14 @@ const nextConfig: NextConfig = {
       source: "/terminal",
       destination: `${process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"}/api/terminal`,
     },
+    // Lets other programs use the backend, but only with an API key.
+    {
+      source: "/api/:path*",
+      has: [
+        { type: "header", key: "authorization", value: "Bearer volta_.*" },
+      ],
+      destination: `${process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"}/api/:path*`,
+    },
   ],
   cacheComponents: true,
   partialPrefetching: true,

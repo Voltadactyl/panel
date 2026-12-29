@@ -5,11 +5,12 @@ import { Suspense } from "react"
 import { savePassword, saveProfile } from "@/app/actions"
 import { NameFields } from "@/components/account-fields"
 import { ActionForm, Field } from "@/components/action-form"
+import { ApiKeys } from "@/components/api-keys"
 import { ConfirmEmail } from "@/components/confirm-email"
 import { EmailForm } from "@/components/email-form"
 import { LoadError } from "@/components/load-error"
 import { Section } from "@/components/section"
-import type { Confirmation } from "@/lib/api"
+import type { ApiKey, Confirmation } from "@/lib/api"
 import { authedApi, getSession } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Settings" }
@@ -28,9 +29,11 @@ export default function SettingsPage() {
 }
 
 async function Settings() {
-  const [session, confirmation] = await Promise.all([
+  const [session, confirmation, keys] = await Promise.all([
     getSession(),
     authedApi<Confirmation>("/account/confirmation"),
+    // Only admins can have these, so this fails for everyone else.
+    authedApi<ApiKey[]>("/keys"),
   ])
   if (!session.ok) return <LoadError message={session.error} />
   if (!confirmation.ok) return <LoadError message={confirmation.error} />
@@ -111,6 +114,15 @@ async function Settings() {
           />
         </ActionForm>
       </Section>
+
+      {keys.ok && (
+        <Section
+          title="API keys"
+          description="Let other programs, such as a billing system, manage services and nodes. They can't change accounts or panel settings."
+        >
+          <ApiKeys keys={keys.data} />
+        </Section>
+      )}
     </>
   )
 }

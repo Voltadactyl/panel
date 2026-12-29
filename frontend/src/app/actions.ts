@@ -299,6 +299,23 @@ export async function removeAccount(id: number): Promise<FormState> {
   return finish(await authedApi(`/users/${Number(id)}`, { method: "DELETE" }))
 }
 
+export async function addApiKey(
+  form: FormData
+): Promise<FormState & { key?: string }> {
+  const values = read(form)
+  const body = { name: values.name, read_only: values.read_only === "on" }
+  const result = await authedApi<{ key: string }>("/keys", {
+    method: "POST",
+    body,
+  })
+  const state = finish(result, values)
+  return result.ok ? { ...state, key: result.data.key } : state
+}
+
+export async function removeApiKey(id: number): Promise<FormState> {
+  return finish(await authedApi(`/keys/${Number(id)}`, { method: "DELETE" }))
+}
+
 export async function addNode(form: FormData): Promise<FormState> {
   const values = read(form)
   const port = readPort(values.port)

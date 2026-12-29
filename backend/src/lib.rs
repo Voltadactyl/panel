@@ -1,6 +1,7 @@
 mod account;
 mod activity;
 mod allocations;
+mod api_keys;
 mod auth;
 mod disk;
 mod docker;
@@ -83,12 +84,24 @@ pub fn router(state: AppState) -> Router {
         // Checks its own single-use ticket, because browsers can't send a login token here.
         .route("/api/terminal", get(terminal::open));
 
-    let admin = Router::new()
+    // What an admin has to do in person, because an API key isn't enough.
+    let in_person = Router::new()
         .route("/api/users", get(users::list).post(users::create))
         .route(
             "/api/users/{id}",
             patch(users::set_role).delete(users::remove),
         )
+        .route("/api/settings", get(mail::show))
+        .route("/api/settings/signup", put(mail::set_signup))
+        .route("/api/settings/smtp", put(mail::set_smtp))
+        .route("/api/settings/smtp/test", post(mail::test))
+        .route("/api/services/{id}/terminal", post(terminal::ticket))
+        .route("/api/keys", get(api_keys::list).post(api_keys::create))
+        .route("/api/keys/{id}", delete(api_keys::remove))
+        .route_layer(middleware::from_fn(auth::require_person));
+
+    let admin = Router::new()
+        .merge(in_person)
         .route("/api/nodes", post(nodes::create))
         .route("/api/nodes/key", get(nodes::key))
         .route("/api/nodes/{id}", delete(nodes::remove))
@@ -116,11 +129,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/services/{id}/stop", post(services::stop))
         .route("/api/services/{id}/restart", post(services::restart))
         .route("/api/services/{id}/logs", get(services::logs))
-        .route("/api/services/{id}/terminal", post(terminal::ticket))
-        .route("/api/settings", get(mail::show))
-        .route("/api/settings/signup", put(mail::set_signup))
-        .route("/api/settings/smtp", put(mail::set_smtp))
-        .route("/api/settings/smtp/test", post(mail::test))
         .route_layer(middleware::from_fn(auth::require_admin));
 
     let panel = Router::new()
@@ -139,7 +147,8 @@ pub fn router(state: AppState) -> Router {
             "/api/account/confirmation",
             get(account::confirmation).post(account::confirm),
         )
-        .route("/api/account/confirmation/send", post(account::resend_code));
+        .route("/api/account/confirmation/send", post(account::resend_code))
+        .route_layer(middleware::from_fn(auth::require_person));
 
     // The login check is the outermost layer, so it runs before the checks inside.
     let private = panel

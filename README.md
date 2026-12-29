@@ -63,6 +63,28 @@ The panel controls Docker through `/var/run/docker.sock`, so **an admin account 
 
 Admins can see who did what in the last 90 days under **Activity**, including what the panel did by itself, such as deploying a new commit.
 
+## API
+
+Admins can add API keys under **Settings**, so that other programs can manage services and nodes. Keys can't be used for accounts, panel settings or the terminal.
+
+```bash
+curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
+```
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/services` | Lists services with their status |
+| `GET /api/services/{id}` | Shows one, including its passwords |
+| `POST /api/services` | Adds one, such as `{"name": "cache", "template": "valkey", "memory_mb": 256}` |
+| `POST /api/services/{id}/start` | Also `stop`, `restart`, `suspend`, `unsuspend`, `reinstall` and `deploy` |
+| `PUT /api/services/{id}/settings` | Sets its limits, such as `{"memory_mb": 512, "cpus": 1, "disk_mb": 2000}`. Limits you leave out are removed. |
+| `DELETE /api/services/{id}` | Removes it with all of its data |
+| `GET /api/templates` | Lists what you can add |
+| `GET /api/nodes` | Lists nodes |
+| `GET /api/allocations` | Lists the ports of all nodes |
+
+Send JSON with `Content-Type: application/json`. Errors come back as `{"error": "..."}`.
+
 ## Nodes
 
 Nodes are the servers your services run on. The panel's own server is the first one. To add another, open **Nodes**, choose **Add node** and follow the steps. The other server needs Docker and SSH, and the panel has to be able to reach its SSH port.

@@ -16,7 +16,13 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
-use crate::{AppState, activity::Log, error::ApiError, mail, users};
+use crate::{
+    AppState,
+    activity::Log,
+    api_keys::{self, UsedKey},
+    error::ApiError,
+    mail, users,
+};
 
 pub const MAX_PASSWORD_BYTES: usize = 512;
 
@@ -86,6 +92,10 @@ pub struct CurrentUser {
     pub email_confirmed: bool,
     pub must_confirm_email: bool,
     pub is_admin: bool,
+    /// The API key it uses, instead of being logged in.
+    #[serde(skip)]
+    #[sqlx(skip)]
+    pub key: Option<UsedKey>,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
@@ -100,15 +110,26 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
     }
 }
 
-/// Rejects requests without a valid session.
+/// Rejects requests without a valid session or API key.
 pub async fn require_login(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let user = find_user(&state.db, request.headers())
-        .await?
-        .ok_or(ApiError::Unauthorized("Log in to continue."))?;
+    let key = bearer_token(request.headers()).filter(|token| token.starts_with(api_keys::PREFIX));
+    let user = if let Some(key) = key {
+        api_keys::find_user(&state.db, key)
+            .await?
+            .ok_or(ApiError::Unauthorized("This API key doesn't work."))?
+    } else {
+        find_user(&state.db, request.headers())
+            .await?
+            .ok_or(ApiError::Unauthorized("Log in to continue."))?
+    };
+    let is_read_only = user.key.as_ref().is_some_and(|key| key.read_only);
+    if is_read_only && !request.method().is_safe() {
+        return Err(ApiError::Forbidden("This API key can't change anything."));
+    }
     request.extensions_mut().insert(user);
     Ok(next.run(request).await)
 }
@@ -134,6 +155,18 @@ pub async fn require_confirmed(
 ) -> Result<Response, ApiError> {
     if user.must_confirm_email {
         return Err(ApiError::Unconfirmed);
+    }
+    Ok(next.run(request).await)
+}
+
+/// Rejects API keys. Runs after [`require_login`].
+pub async fn require_person(
+    user: CurrentUser,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if user.key.is_some() {
+        return Err(ApiError::Forbidden("API keys can't be used for this."));
     }
     Ok(next.run(request).await)
 }

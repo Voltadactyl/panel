@@ -24,7 +24,10 @@ impl FromRequestParts<AppState> for Log {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let user = CurrentUser::from_request_parts(parts, state).await?;
-        Ok(Self::of(state, &user.username))
+        Ok(match user.key {
+            Some(key) => Self::of(state, &format!("{} (API key {})", user.username, key.name)),
+            None => Self::of(state, &user.username),
+        })
     }
 }
 

@@ -194,12 +194,14 @@ async fn health_is_public(db: PgPool) {
 #[sqlx::test]
 async fn everything_else_needs_a_login(db: PgPool) {
     let mut client = Client::new(db).await;
-    for token in [None, Some("wrong".to_string())] {
+    for token in [None, Some("wrong".into()), Some("volta_wrong".into())] {
         client.token = token;
         for (method, uri) in [
             (Method::GET, "/api/server"),
             (Method::GET, "/api/services"),
             (Method::GET, "/api/activity"),
+            (Method::GET, "/api/keys"),
+            (Method::POST, "/api/keys"),
             (Method::POST, "/api/services"),
             (Method::DELETE, "/api/services/1"),
             (Method::GET, "/api/users"),
@@ -1132,6 +1134,76 @@ async fn activity_is_logged(db: PgPool) {
     let (_, second) = admin.get(&format!("/api/activity?before={last}")).await;
     assert_eq!(second["entries"].as_array().unwrap().len(), 18);
     assert!(!second.to_string().contains("Old"));
+}
+
+#[sqlx::test]
+async fn api_keys_manage_services_but_not_accounts(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let make = async |name: &str, read_only: bool| {
+        let new = json!({ "name": name, "read_only": read_only });
+        let (status, body) = admin.post("/api/keys", new).await;
+        assert_eq!(status, StatusCode::CREATED);
+        Client {
+            api: admin.api.clone(),
+            token: Some(body["key"].as_str().unwrap().into()),
+        }
+    };
+    let (billing, monitor) = (make("Billing", false).await, make("Monitor", true).await);
+
+    let ports = json!({ "ports": "80" });
+    let uri = format!(
+        "/api/nodes/{}/allocations",
+        monitor.get("/api/nodes").await.1[0]["id"]
+    );
+    let (status, _) = monitor.post(&uri, ports.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(billing.post(&uri, ports).await.0, StatusCode::CREATED);
+    let (_, page) = monitor.get("/api/activity").await;
+    assert_eq!(page["entries"][0]["username"], "admin (API key Billing)");
+
+    for (method, uri) in [
+        (Method::GET, "/api/users"),
+        (Method::POST, "/api/users"),
+        (Method::PATCH, "/api/users/1"),
+        (Method::DELETE, "/api/users/1"),
+        (Method::GET, "/api/settings"),
+        (Method::PUT, "/api/settings/smtp"),
+        (Method::GET, "/api/keys"),
+        (Method::POST, "/api/keys"),
+        (Method::DELETE, "/api/keys/1"),
+        (Method::PUT, "/api/account/password"),
+        (Method::PUT, "/api/account/email"),
+        (Method::POST, "/api/services/1/terminal"),
+    ] {
+        let (status, _) = billing.send(method.clone(), uri, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+
+    // The key itself isn't stored, and it stops working once it's removed.
+    let (_, keys) = admin.get("/api/keys").await;
+    assert_ne!(keys[0]["last_used_at"], Value::Null);
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM api_keys LIMIT 1")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 32);
+    let uri = format!("/api/keys/{}", keys[0]["id"]);
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        billing.get("/api/services").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A key can't do more than its account.
+    admin.post("/api/users", account("other")).await;
+    sqlx::query("UPDATE api_keys SET user_id = (SELECT id FROM users WHERE username = 'other')")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(monitor.get("/api/services").await.0, StatusCode::OK);
+    assert_eq!(monitor.get("/api/activity").await.0, StatusCode::FORBIDDEN);
+    let other = admin.login("other").await;
+    assert_eq!(other.get("/api/keys").await.0, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test]
