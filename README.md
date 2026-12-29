@@ -4,7 +4,7 @@ Voltadactyl is a self-hosted panel for deploying your apps.
 
 Soon™
 
-[![CI](https://github.com/Voltadactyl/panel/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Voltadactyl/panel/actions/workflows/ci.yml)
+[![CI](https://shieldcn.dev/github/ci/Voltadactyl/panel.svg?workflow=ci.yml&branch=main)](https://github.com/Voltadactyl/panel/actions/workflows/ci.yml)
 
 ## Development
 
@@ -23,3 +23,12 @@ cd frontend && pnpm install && pnpm dev
 ```
 
 There is no login yet, so both only listen on `127.0.0.1`. Don't expose them to the internet.
+
+## Docker and Dokploy
+
+The `Dockerfile` builds one image with the backend and frontend. To deploy it on Dokploy, create an application from this repository and set:
+
+- **Build type:** Dockerfile
+- **Volume mount:** `/data`, which holds the database
+- **Domain:** container port `3000`
+- **Security:** a username and password, because the panel has no login of its own yet
