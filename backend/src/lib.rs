@@ -1,4 +1,5 @@
 mod account;
+mod activity;
 mod allocations;
 mod auth;
 mod disk;
@@ -97,6 +98,7 @@ pub fn router(state: AppState) -> Router {
             delete(allocations::remove),
         )
         .route("/api/allocations", get(allocations::list))
+        .route("/api/activity", get(activity::list))
         .route("/api/templates", get(templates::list))
         .route("/api/services", post(services::create))
         .route(

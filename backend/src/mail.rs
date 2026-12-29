@@ -9,7 +9,7 @@ use lettre::{
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::{AppState, auth::CurrentUser, error::ApiError};
+use crate::{AppState, activity::Log, auth::CurrentUser, error::ApiError};
 
 #[derive(sqlx::FromRow)]
 struct Settings {
@@ -139,6 +139,7 @@ pub struct Signup {
 
 pub async fn set_signup(
     State(state): State<AppState>,
+    log: Log,
     Json(signup): Json<Signup>,
 ) -> Result<StatusCode, ApiError> {
     if signup.enabled && !availability(&state.db).await?.email {
@@ -150,6 +151,12 @@ pub async fn set_signup(
         .bind(signup.enabled)
         .execute(&state.db)
         .await?;
+    let action = if signup.enabled {
+        "Opened sign-up"
+    } else {
+        "Closed sign-up"
+    };
+    log.write(action, "").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -174,6 +181,7 @@ pub struct Smtp {
 
 pub async fn set_smtp(
     State(state): State<AppState>,
+    log: Log,
     Json(smtp): Json<Smtp>,
 ) -> Result<StatusCode, ApiError> {
     let host = smtp.host.trim().to_lowercase();
@@ -221,6 +229,7 @@ pub async fn set_smtp(
     .bind(from)
     .execute(&state.db)
     .await?;
+    log.write("Changed the mail server", "").await;
     Ok(StatusCode::NO_CONTENT)
 }
 

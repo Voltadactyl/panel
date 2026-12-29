@@ -20,6 +20,7 @@ use tokio::{sync::Mutex as AsyncMutex, time::timeout};
 
 use crate::{
     AppState,
+    activity::Log,
     auth::random_hex,
     disk, docker,
     error::ApiError,
@@ -294,6 +295,13 @@ async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
 pub async fn locate(state: &AppState, id: i64) -> Result<(Docker, String), ApiError> {
     let row = find(state, id).await?;
     Ok((state.nodes.docker(row.node_id).await?, row.container))
+}
+
+/// The name of a service on a node that can be reached.
+pub async fn name(state: &AppState, id: i64) -> Result<String, ApiError> {
+    let row = find(state, id).await?;
+    state.nodes.docker(row.node_id).await?;
+    Ok(row.name)
 }
 
 /// The state of every container on a node, or nothing if it's offline.
@@ -638,6 +646,7 @@ pub struct Created {
 
 pub async fn create(
     State(state): State<AppState>,
+    log: Log,
     Json(new): Json<NewService>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
     let (image, port, env) = new.settings()?;
@@ -679,6 +688,7 @@ pub async fn create(
         save_source(&mut transaction, id, source).await?;
     }
     transaction.commit().await?;
+    log.write("Added service", &row.name).await;
     start_in_background(&state, row)?;
     Ok((StatusCode::CREATED, Json(Created { id })))
 }
@@ -716,6 +726,7 @@ async fn find_source(state: &AppState, id: i64) -> Result<Repo, ApiError> {
 /// Builds the newest version of the code and runs it.
 pub async fn deploy(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
@@ -723,12 +734,14 @@ pub async fn deploy(
     find_source(&state, id).await?;
     state.nodes.docker(row.node_id).await?;
     deploy_in_background(&state, id)?;
+    log.write("Deployed service", &row.name).await;
     Ok(StatusCode::ACCEPTED)
 }
 
 /// Changes which code to use, and deploys it.
 pub async fn set_source(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
     Json(new): Json<NewRepo>,
 ) -> Result<StatusCode, ApiError> {
@@ -747,6 +760,7 @@ pub async fn set_source(
     save_source(&mut transaction, id, source).await?;
     transaction.commit().await?;
     tokio::spawn(run_deploy(state, id, claim));
+    log.write("Changed the repository of", &row.name).await;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -854,6 +868,7 @@ async fn build_and_run(state: &AppState, id: i64, seen: &mut Option<String>) -> 
 #[derive(sqlx::FromRow)]
 struct Watched {
     service_id: i64,
+    name: String,
     node_id: i64,
     seen: Option<String>,
     #[sqlx(flatten)]
@@ -866,7 +881,7 @@ pub async fn deploy_new_commits(state: AppState) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let watched: Result<Vec<Watched>, _> = sqlx::query_as(
-            "SELECT service_id, node_id, seen, repo, branch, dockerfile, token, auto_deploy
+            "SELECT service_id, name, node_id, seen, repo, branch, dockerfile, token, auto_deploy
              FROM sources JOIN services ON services.id = service_id
              WHERE auto_deploy AND NOT suspended",
         )
@@ -893,7 +908,11 @@ async fn check_commit(state: &AppState, watched: Watched) {
             let is_new = watched.seen.is_none_or(|seen| seen != commit);
             if is_new && state.nodes.docker(watched.node_id).await.is_ok() {
                 // If it's busy, the next round gets it.
-                let _ = deploy_in_background(state, id);
+                if deploy_in_background(state, id).is_ok() {
+                    Log::panel(state)
+                        .write("Deployed a new commit of", &watched.name)
+                        .await;
+                }
             }
         }
         Err(reason) => {
@@ -964,10 +983,15 @@ async fn stop_full(state: &AppState, row: &Row, used: u64, limit: i32) {
     };
     let options = None::<StopContainerOptions>;
     match docker.stop_container(&row.container, options).await {
-        Ok(_) => claim.fail(format!(
-            "It used {used} MB of disk space and its limit is {limit} MB, so the panel stopped it. \
-             Raise the limit, or start it and free up space within a minute."
-        )),
+        Ok(_) => {
+            claim.fail(format!(
+                "It used {used} MB of disk space and its limit is {limit} MB, so the panel stopped it. \
+                 Raise the limit, or start it and free up space within a minute."
+            ));
+            Log::panel(state)
+                .write("Reached the disk limit, so stopped", &row.name)
+                .await;
+        }
         Err(error) => tracing::error!(%error, id = row.id, "couldn't stop a full service"),
     }
 }
@@ -994,24 +1018,29 @@ fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
 
 pub async fn start(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     row.check_active()?;
     state.nodes.docker(row.node_id).await?;
+    let name = row.name.clone();
     start_in_background(&state, row)?;
+    log.write("Started service", &name).await;
     Ok(StatusCode::ACCEPTED)
 }
 
 /// Deletes all data of a service and starts it again with the same settings.
 pub async fn reinstall(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     row.check_active()?;
     let docker = state.nodes.docker(row.node_id).await?;
     let claim = state.runtime.claim(id, "reinstalling")?;
+    log.write("Reinstalled service", &row.name).await;
     tokio::spawn(async move {
         let work = async {
             docker::remove(&docker, &row.container).await?;
@@ -1032,6 +1061,7 @@ pub async fn reinstall(
 /// Stops a service until it's unsuspended.
 pub async fn suspend(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
@@ -1041,16 +1071,19 @@ pub async fn suspend(
         .await
         .map_err(ApiError::internal)?;
     set_suspended(&state, id, true).await?;
+    log.write("Suspended service", &row.name).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Lets a service run again. It stays stopped until someone starts it.
 pub async fn unsuspend(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    find(&state, id).await?;
+    let row = find(&state, id).await?;
     set_suspended(&state, id, false).await?;
+    log.write("Unsuspended service", &row.name).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1066,6 +1099,7 @@ async fn set_suspended(state: &AppState, id: i64, suspended: bool) -> Result<(),
 /// Changes the domain and public port, which replaces the container.
 pub async fn set_access(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
     Json(access): Json<Access>,
 ) -> Result<StatusCode, ApiError> {
@@ -1076,11 +1110,14 @@ pub async fn set_access(
     if (public_port, &domain) == (row.public_port, &row.domain) {
         return Ok(StatusCode::NO_CONTENT);
     }
+    let name = row.name;
     change(state, id, move |row| {
         row.public_port = public_port;
         row.domain = domain;
     })
-    .await
+    .await?;
+    log.write("Changed the access of", &name).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -1097,6 +1134,7 @@ pub struct Settings {
 /// Changes the limits and environment, which replaces the container.
 pub async fn set_settings(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
     Json(new): Json<Settings>,
 ) -> Result<StatusCode, ApiError> {
@@ -1116,6 +1154,7 @@ pub async fn set_settings(
             .bind(new.limits.disk_mb)
             .execute(&state.db)
             .await?;
+        log.write("Changed the disk limit of", &row.name).await;
     }
     if (memory_mb, cpu_millis, &env) == (row.memory_mb, row.cpu_millis, &row.env.0) {
         return Ok(StatusCode::NO_CONTENT);
@@ -1128,7 +1167,9 @@ pub async fn set_settings(
             row.public_port = None;
         }
     })
-    .await
+    .await?;
+    log.write("Changed the settings of", &row.name).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Saves new settings for a service once its container runs with them.
@@ -1136,7 +1177,7 @@ async fn change(
     state: AppState,
     id: i64,
     edit: impl FnOnce(&mut Row) + Send + 'static,
-) -> Result<StatusCode, ApiError> {
+) -> Result<(), ApiError> {
     let claim = state.runtime.claim(id, "starting")?;
     // A task of its own, so that a closed browser tab can't stop it halfway.
     let work = async move {
@@ -1167,13 +1208,14 @@ async fn change(
                 ApiError::Docker(docker::explain(&error))
             })?;
         transaction.commit().await?;
-        Ok(StatusCode::NO_CONTENT)
+        Ok(())
     };
     tokio::spawn(work).await.map_err(ApiError::internal)?
 }
 
 pub async fn stop(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
@@ -1183,11 +1225,13 @@ pub async fn stop(
         .stop_container(&row.container, None::<StopContainerOptions>)
         .await
         .map_err(ApiError::internal)?;
+    log.write("Stopped service", &row.name).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn restart(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
@@ -1198,12 +1242,14 @@ pub async fn restart(
         .restart_container(&row.container, None::<RestartContainerOptions>)
         .await
         .map_err(ApiError::internal)?;
+    log.write("Restarted service", &row.name).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Deletes the service with all of its data.
 pub async fn remove(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
@@ -1219,6 +1265,7 @@ pub async fn remove(
         .bind(id)
         .execute(&state.db)
         .await?;
+    log.write("Removed service", &row.name).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

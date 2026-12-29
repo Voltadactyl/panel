@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 
-import { formatBytes, formatDate, formatUptime } from "./format"
+import { formatBytes, formatDate, formatTime, formatUptime } from "./format"
 
 test("formats bytes", () => {
   expect(formatBytes(0)).toBe("0 B")
@@ -16,4 +16,9 @@ test("formats uptime", () => {
 
 test("formats dates", () => {
   expect(formatDate(0)).toBe("Jan 1, 1970")
+})
+
+test("formats times", () => {
+  expect(formatTime(0, "UTC")).toBe("Jan 1, 00:00")
+  expect(formatTime(0, "Asia/Tokyo")).toBe("Jan 1, 09:00")
 })

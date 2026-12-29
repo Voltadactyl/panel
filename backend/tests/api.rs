@@ -199,6 +199,7 @@ async fn everything_else_needs_a_login(db: PgPool) {
         for (method, uri) in [
             (Method::GET, "/api/server"),
             (Method::GET, "/api/services"),
+            (Method::GET, "/api/activity"),
             (Method::POST, "/api/services"),
             (Method::DELETE, "/api/services/1"),
             (Method::GET, "/api/users"),
@@ -1065,6 +1066,72 @@ async fn only_admins_manage_accounts(db: PgPool) {
     let (status, _) = admin.send(Method::PATCH, &uri, Some(promote)).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(sam.get("/api/users").await.0, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn activity_is_logged(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let (_, member) = admin.post("/api/users", account("member")).await;
+    let uri = format!("/api/users/{}", member["id"]);
+    // What fails isn't logged.
+    admin.post("/api/users", account("member")).await;
+    admin
+        .send(Method::PATCH, &uri, Some(json!({ "is_admin": true })))
+        .await;
+    let node = admin.get("/api/nodes").await.1[0]["id"].clone();
+    let ports = json!({ "ports": "80" });
+    admin
+        .post(&format!("/api/nodes/{node}/allocations"), ports)
+        .await;
+    let member = admin.login("member").await;
+    assert_eq!(
+        member
+            .delete(&format!("/api/nodes/{node}/allocations/80"))
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
+
+    let (_, page) = admin.get("/api/activity").await;
+    let entries: Vec<_> = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let text = |name: &str| entry[name].as_str().unwrap().to_owned();
+            format!("{} {} {}", text("username"), text("action"), text("target"))
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "admin Removed account member",
+            "member Removed port 80 on This server",
+            "member Logged in ",
+            "admin Added ports 80 on This server",
+            "admin Made admin member",
+            "admin Added account member",
+            "admin Set up the panel ",
+        ]
+    );
+    assert_eq!(page["has_more"], false);
+
+    // Long lists come in pages, and old entries disappear.
+    sqlx::query(
+        "INSERT INTO activity (at, action, target)
+         SELECT now() - interval '89 days', 'Test', n::text FROM generate_series(1, 60) n
+         UNION ALL SELECT now() - interval '91 days', 'Old', ''",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    admin.login("admin").await;
+    let (_, first) = admin.get("/api/activity").await;
+    assert_eq!(first["has_more"], true);
+    let last = &first["entries"][49]["id"];
+    let (_, second) = admin.get(&format!("/api/activity?before={last}")).await;
+    assert_eq!(second["entries"].as_array().unwrap().len(), 18);
+    assert!(!second.to_string().contains("Old"));
 }
 
 #[sqlx::test]

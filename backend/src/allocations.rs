@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{AppState, error::ApiError};
+use crate::{AppState, activity::Log, error::ApiError, nodes};
 
 /// The most ports that can be added at once.
 const MOST: usize = 1000;
@@ -42,6 +42,7 @@ pub struct NewAllocations {
 
 pub async fn create(
     State(state): State<AppState>,
+    log: Log,
     Path(node): Path<i64>,
     Json(new): Json<NewAllocations>,
 ) -> Result<StatusCode, ApiError> {
@@ -63,11 +64,15 @@ pub async fn create(
     if added.rows_affected() == 0 {
         return Err(ApiError::Conflict("This node already has these ports."));
     }
+    let node = nodes::name(&state.db, node).await?;
+    let target = format!("{} on {node}", new.ports.trim());
+    log.write("Added ports", &target).await;
     Ok(StatusCode::CREATED)
 }
 
 pub async fn remove(
     State(state): State<AppState>,
+    log: Log,
     Path((node, port)): Path<(i64, i32)>,
 ) -> Result<StatusCode, ApiError> {
     let removed = sqlx::query("DELETE FROM allocations WHERE node_id = $1 AND port = $2")
@@ -84,6 +89,9 @@ pub async fn remove(
     if removed.rows_affected() == 0 {
         return Err(ApiError::NotFound("This port was already removed."));
     }
+    let node = nodes::name(&state.db, node).await?;
+    log.write("Removed port", &format!("{port} on {node}"))
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

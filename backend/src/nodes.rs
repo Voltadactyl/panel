@@ -18,6 +18,7 @@ use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
 use crate::{
     AppState,
+    activity::Log,
     auth::CurrentUser,
     docker,
     error::ApiError,
@@ -301,6 +302,7 @@ impl NewNode {
 /// Adds a server once the panel can use its Docker.
 pub async fn create(
     State(state): State<AppState>,
+    log: Log,
     Json(new): Json<NewNode>,
 ) -> Result<StatusCode, ApiError> {
     new.validate()?;
@@ -329,12 +331,14 @@ pub async fn create(
     .await
     .map_err(|error| ApiError::unique(error, "A node with this name already exists."))?;
     state.nodes.remote().insert(id, online(tunnel));
+    log.write("Added node", new.name.trim()).await;
     Ok(StatusCode::CREATED)
 }
 
 /// Disconnects a server. Nothing on it changes.
 pub async fn remove(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     if id == state.nodes.local {
@@ -342,9 +346,9 @@ pub async fn remove(
             "The panel runs on this server, so it can't be removed.",
         ));
     }
-    let result = sqlx::query("DELETE FROM nodes WHERE id = $1")
+    let name: Option<String> = sqlx::query_scalar("DELETE FROM nodes WHERE id = $1 RETURNING name")
         .bind(id)
-        .execute(&state.db)
+        .fetch_optional(&state.db)
         .await
         .map_err(|error| match error.as_database_error() {
             Some(db) if db.is_foreign_key_violation() => {
@@ -352,9 +356,16 @@ pub async fn remove(
             }
             _ => error.into(),
         })?;
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound("This node no longer exists."));
-    }
+    let name = name.ok_or(ApiError::NotFound("This node no longer exists."))?;
     state.nodes.remote().remove(&id);
+    log.write("Removed node", &name).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A node's name, for the activity log.
+pub async fn name(db: &PgPool, id: i64) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar("SELECT name FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(db)
+        .await
 }

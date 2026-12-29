@@ -96,6 +96,18 @@ export type Node = {
   error: string | null
 }
 
+export type Activity = {
+  entries: {
+    id: number
+    at: number
+    /** Nothing means the panel did it by itself. */
+    username: string | null
+    action: string
+    target: string
+  }[]
+  has_more: boolean
+}
+
 /** A port on a node that a service can open to the internet. */
 export type Allocation = {
   node_id: number

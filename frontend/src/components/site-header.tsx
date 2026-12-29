@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils"
 const LINKS = [
   { href: "/", label: "Services" },
   { href: "/nodes", label: "Nodes" },
+  { href: "/activity", label: "Activity", adminOnly: true },
   { href: "/admin", label: "Admin", adminOnly: true },
   { href: "/settings", label: "Settings" },
 ]

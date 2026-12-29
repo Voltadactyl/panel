@@ -10,6 +10,7 @@ use sqlx::{AssertSqlSafe, PgExecutor, PgPool, PgTransaction};
 
 use crate::{
     AppState, account,
+    activity::Log,
     auth::{self, CurrentUser, NewSession},
     error::ApiError,
     mail,
@@ -154,6 +155,9 @@ pub async fn setup(
     let user = insert(&mut *tx, &new, &hash, true, false).await?;
     tx.commit().await?;
 
+    Log::of(&state, &user.username)
+        .write("Set up the panel", "")
+        .await;
     let session = auth::start_session(&state.db, user.id).await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
@@ -187,6 +191,7 @@ pub async fn sign_up(
     if let Err(error) = account::send_code(&state.db, user.id, &new.email).await {
         tracing::warn!(?error, "couldn't send the sign-up code");
     }
+    Log::of(&state, &user.username).write("Signed up", "").await;
     let session = auth::start_session(&state.db, user.id).await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
@@ -203,12 +208,14 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<User>>, ApiE
 /// Adds an account as an admin. Its email has to be confirmed if the panel can send email.
 pub async fn create(
     State(state): State<AppState>,
+    log: Log,
     Json(new): Json<NewUser>,
 ) -> Result<(StatusCode, Json<User>), ApiError> {
     let mut new = new.validate()?;
     let must_confirm = mail::availability(&state.db).await?.email;
     let hash = state.passwords.hash(take(&mut new.password)).await?;
     let user = insert(&state.db, &new, &hash, new.is_admin, must_confirm).await?;
+    log.write("Added account", &user.username).await;
     Ok((StatusCode::CREATED, Json(user)))
 }
 
@@ -238,36 +245,46 @@ async fn begin_change(
 
 pub async fn set_role(
     State(state): State<AppState>,
+    log: Log,
     admin: CurrentUser,
     Path(id): Path<i64>,
     Json(role): Json<Role>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = begin_change(&state.db, &admin, id).await?;
-    let result = sqlx::query("UPDATE users SET is_admin = $1 WHERE id = $2")
-        .bind(role.is_admin)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    finish_change(tx, result.rows_affected()).await
+    let name =
+        sqlx::query_scalar("UPDATE users SET is_admin = $1 WHERE id = $2 RETURNING username")
+            .bind(role.is_admin)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let name = finish_change(tx, name).await?;
+    let action = if role.is_admin {
+        "Made admin"
+    } else {
+        "Made member"
+    };
+    log.write(action, &name).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn remove(
     State(state): State<AppState>,
+    log: Log,
     admin: CurrentUser,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = begin_change(&state.db, &admin, id).await?;
-    let result = sqlx::query("DELETE FROM users WHERE id = $1")
+    let name = sqlx::query_scalar("DELETE FROM users WHERE id = $1 RETURNING username")
         .bind(id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-    finish_change(tx, result.rows_affected()).await
+    let name = finish_change(tx, name).await?;
+    log.write("Removed account", &name).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn finish_change(tx: PgTransaction<'_>, changed: u64) -> Result<StatusCode, ApiError> {
+/// Saves a change to the account with this name, if there was one.
+async fn finish_change(tx: PgTransaction<'_>, name: Option<String>) -> Result<String, ApiError> {
     tx.commit().await?;
-    if changed == 0 {
-        return Err(ApiError::NotFound("This account no longer exists."));
-    }
-    Ok(StatusCode::NO_CONTENT)
+    name.ok_or(ApiError::NotFound("This account no longer exists."))
 }

@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use crate::{
     AppState,
+    activity::Log,
     auth::{self, CurrentUser, Token},
     error::ApiError,
     mail, users,
@@ -61,6 +62,7 @@ pub struct PasswordChange {
 /// Changes the password and ends every other session of this account.
 pub async fn set_password(
     State(state): State<AppState>,
+    log: Log,
     user: CurrentUser,
     token: Token,
     Json(change): Json<PasswordChange>,
@@ -81,6 +83,7 @@ pub async fn set_password(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    log.write("Changed their password", "").await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -94,6 +97,7 @@ pub struct EmailChange {
 /// effect once it's confirmed.
 pub async fn set_email(
     State(state): State<AppState>,
+    log: Log,
     user: CurrentUser,
     Json(change): Json<EmailChange>,
 ) -> Result<StatusCode, ApiError> {
@@ -122,6 +126,7 @@ pub async fn set_email(
         .await
         .map_err(|error| ApiError::unique(error, EMAIL_TAKEN))?;
     }
+    log.write("Changed their email address", "").await;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -24,6 +24,7 @@ use tokio::{io::AsyncWriteExt, time};
 
 use crate::{
     AppState,
+    activity::Log,
     auth::{self, Token, random_hex, token_hash},
     docker,
     error::ApiError,
@@ -69,11 +70,13 @@ pub struct NewTicket {
 
 pub async fn ticket(
     State(state): State<AppState>,
+    log: Log,
     Path(id): Path<i64>,
     Token(token): Token,
 ) -> Result<Json<NewTicket>, ApiError> {
-    services::locate(&state, id).await?;
+    let name = services::name(&state, id).await?;
     let ticket = state.tickets.issue(id, token_hash(&token))?;
+    log.write("Opened the terminal of", &name).await;
     Ok(Json(NewTicket { ticket }))
 }
 

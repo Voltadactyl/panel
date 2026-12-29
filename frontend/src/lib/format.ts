@@ -25,3 +25,14 @@ export function formatDate(unixSeconds: number): string {
     timeZone: "UTC",
   }).format(unixSeconds * 1000)
 }
+
+export function formatTime(unixSeconds: number, timeZone?: string): string {
+  return new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone,
+  }).format(unixSeconds * 1000)
+}

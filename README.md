@@ -59,6 +59,10 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 
 The panel controls Docker through `/var/run/docker.sock`, so **an admin account has full control over the server**. Only make people you trust with that admins. Service passwords are stored unencrypted in the panel's database.
 
+## Activity
+
+Admins can see who did what in the last 90 days under **Activity**, including what the panel did by itself, such as deploying a new commit.
+
 ## Nodes
 
 Nodes are the servers your services run on. The panel's own server is the first one. To add another, open **Nodes**, choose **Add node** and follow the steps. The other server needs Docker and SSH, and the panel has to be able to reach its SSH port.

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
-use crate::{AppState, error::ApiError, mail, users};
+use crate::{AppState, activity::Log, error::ApiError, mail, users};
 
 pub const MAX_PASSWORD_BYTES: usize = 512;
 
@@ -259,15 +259,22 @@ pub async fn login(
     if credentials.password.len() > MAX_PASSWORD_BYTES {
         return Err(WRONG);
     }
-    let found: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1 OR email = $1")
-            .bind(credentials.username.trim().to_lowercase())
-            .fetch_optional(&state.db)
-            .await?;
-    let (id, hash) = found.unzip();
+    let found: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, username, password_hash FROM users WHERE username = $1 OR email = $1",
+    )
+    .bind(credentials.username.trim().to_lowercase())
+    .fetch_optional(&state.db)
+    .await?;
+    let (user, hash) = found
+        .map(|(id, username, hash)| ((id, username), hash))
+        .unzip();
     let valid = state.passwords.verify(credentials.password, hash).await?;
-    match id {
-        Some(id) if valid => Ok(Json(start_session(&state.db, id).await?)),
+    match user {
+        Some((id, username)) if valid => {
+            let session = start_session(&state.db, id).await?;
+            Log::of(&state, &username).write("Logged in", "").await;
+            Ok(Json(session))
+        }
         _ => Err(WRONG),
     }
 }

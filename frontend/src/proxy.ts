@@ -16,6 +16,7 @@ export const config = {
     "/",
     "/services/:path*",
     "/nodes/:path*",
+    "/activity",
     "/admin",
     "/settings",
     "/confirm",
