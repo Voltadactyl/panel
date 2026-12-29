@@ -4,7 +4,7 @@ import { refresh } from "next/cache"
 import { redirect } from "next/navigation"
 
 import { api, type Result } from "@/lib/api"
-import { authedApi, endSession, saveSession } from "@/lib/session"
+import { authedApi, endSession, saveSession, serverName } from "@/lib/session"
 
 export type FormState = {
   error?: string
@@ -55,19 +55,42 @@ function readPort(value: string) {
 
 const BAD_PORT = "Enter a port from 1 to 65535."
 
+/** Reads how a service should be reached from outside. */
+async function readAccess(
+  values: Record<string, string>
+): Promise<{ error: string } | { public_port: number | null; domain: string }> {
+  const public_port = values.public_port ? readPort(values.public_port) : null
+  if (values.public_port && !public_port) return { error: BAD_PORT }
+  const domain = values.domain ?? ""
+  if (domain.toLowerCase() === (await serverName())) {
+    return { error: "This panel already uses that domain. Pick another one." }
+  }
+  return { public_port, domain }
+}
+
+export async function saveAccess(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const values = read(form)
+  const access = await readAccess(values)
+  if ("error" in access) return failed(access.error, values)
+  const path = `/services/${Number(id)}/access`
+  return finish(await authedApi(path, { method: "PUT", body: access }), values)
+}
+
 export async function addService(
   template: string,
   form: FormData
 ): Promise<FormState> {
   const values = read(form)
   const port = values.port ? readPort(values.port) : undefined
-  const public_port = values.public_port
-    ? readPort(values.public_port)
-    : undefined
-  if (port === null || public_port === null) return failed(BAD_PORT, values)
+  if (port === null) return failed(BAD_PORT, values)
+  const access = await readAccess(values)
+  if ("error" in access) return failed(access.error, values)
   const result = await authedApi<{ id: number }>("/services", {
     method: "POST",
-    body: { ...values, template, port, public_port },
+    body: { ...values, template, port, ...access },
   })
   if (!result.ok) return failed(result.error, values)
   redirect(`/services/${result.data.id}`)

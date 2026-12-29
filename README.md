@@ -48,7 +48,8 @@ The mail server password is stored unencrypted in Postgres, because the panel ne
 Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Uptime Kuma, n8n or any Docker image. Open a service to use its terminal, see its connection details and logs, or stop it.
 
 - **Between services:** they share a private network and connect using each other's names.
-- **From outside:** a service is private unless you give it a public port. That port is open to the whole internet, without HTTPS.
+- **Domains:** apps and your own images can have a domain with HTTPS. This uses the proxy that comes with Dokploy, so it needs Dokploy on the same server. Point the domain to the server with an A record first.
+- **Public ports:** any service can also have a port that's open to the whole internet, without HTTPS. Without a domain or a public port, a service is private.
 - **Data:** removing a service permanently deletes its data. The panel doesn't make backups.
 
 The panel controls Docker through `/var/run/docker.sock`, so **an admin account has full control over the server**. Only make people you trust with that admins. Service passwords are stored unencrypted in the panel's database.

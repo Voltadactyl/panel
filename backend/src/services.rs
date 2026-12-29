@@ -91,7 +91,7 @@ impl Drop for Claim {
     }
 }
 
-const COLUMNS: &str = "id, name, template, image, port, public_port, env, container,
+const COLUMNS: &str = "id, name, template, image, port, public_port, domain, env, container,
                        extract(epoch FROM created_at)::bigint AS created_at";
 
 #[derive(sqlx::FromRow)]
@@ -102,13 +102,18 @@ struct Row {
     image: String,
     port: i32,
     public_port: Option<i32>,
+    domain: Option<String>,
     env: Jsonb<Env>,
     container: String,
     created_at: i64,
 }
 
 impl Row {
-    fn spec(self) -> docker::Spec {
+    fn spec(mut self) -> docker::Spec {
+        if let Some(domain) = &self.domain {
+            let env = templates::domain_env(&self.template, domain, self.public_port);
+            self.env.0.extend(env);
+        }
         docker::Spec {
             command: templates::command(&self.template, &self.env),
             data: templates::find(&self.template).and_then(|template| template.data),
@@ -123,6 +128,7 @@ impl Row {
             image: self.image,
             port: self.port,
             public_port: self.public_port,
+            domain: self.domain,
         }
     }
 
@@ -146,6 +152,7 @@ impl Row {
             image: self.image,
             port: self.port,
             public_port: self.public_port,
+            domain: self.domain,
             created_at: self.created_at,
             status,
             error,
@@ -161,6 +168,7 @@ pub struct Service {
     image: String,
     port: i32,
     public_port: Option<i32>,
+    domain: Option<String>,
     /// Unix timestamp in seconds.
     created_at: i64,
     /// starting, stopping, removing, running, crashing, stopped, failed or unknown.
@@ -174,6 +182,8 @@ pub struct ServiceDetails {
     #[serde(flatten)]
     service: Service,
     connection: Vec<Detail>,
+    /// Databases don't speak HTTP, so they can't have a domain.
+    can_have_domain: bool,
 }
 
 async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
@@ -219,12 +229,97 @@ pub async fn show(
     Path(id): Path<i64>,
 ) -> Result<Json<ServiceDetails>, ApiError> {
     let row = find(&state, id).await?;
+    let can_have_domain = can_have_domain(&row.template);
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
     let states = states(&state).await;
     Ok(Json(ServiceDetails {
         service: row.describe(&state.runtime, states.as_ref()),
         connection,
+        can_have_domain,
     }))
+}
+
+fn can_have_domain(template: &str) -> bool {
+    templates::find(template).is_none_or(|template| template.kind != "database")
+}
+
+/// How to reach a service from outside.
+#[derive(Deserialize)]
+pub struct Access {
+    public_port: Option<u16>,
+    #[serde(default)]
+    domain: String,
+}
+
+impl Access {
+    /// The public port and domain to save.
+    async fn check(
+        &self,
+        state: &AppState,
+        template: &str,
+    ) -> Result<(Option<i32>, Option<String>), ApiError> {
+        if self.public_port == Some(0) {
+            return Err(ApiError::Invalid("Enter a public port from 1 to 65535."));
+        }
+        let domain = read_domain(&self.domain)?;
+        if domain.is_some() {
+            if !can_have_domain(template) {
+                return Err(ApiError::Invalid(
+                    "Databases can't have a domain. Use a public port instead.",
+                ));
+            }
+            let docker = state.runtime.docker().await?;
+            if !docker::has_proxy(docker)
+                .await
+                .map_err(ApiError::internal)?
+            {
+                return Err(ApiError::Conflict(
+                    "Domains need Dokploy's proxy, which isn't running on this server.",
+                ));
+            }
+        }
+        Ok((self.public_port.map(i32::from), domain))
+    }
+}
+
+/// Accepts a domain, or the address of a page on it, and returns the domain.
+fn read_domain(text: &str) -> Result<Option<String>, ApiError> {
+    let text = text.trim().to_lowercase();
+    let domain = text
+        .strip_prefix("https://")
+        .or(text.strip_prefix("http://"))
+        .unwrap_or(&text);
+    let domain = domain.split('/').next().unwrap_or_default();
+    if domain.is_empty() && text.is_empty() {
+        return Ok(None);
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    let label_ok = |label: &&str| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    // Certificates aren't issued for IP addresses here, and those end in a number.
+    let is_name = labels.last().is_some_and(|last| {
+        last.len() > 1 && last.starts_with(|first: char| first.is_ascii_lowercase())
+    });
+    if domain.len() > 253 || labels.len() < 2 || !is_name || !labels.iter().all(label_ok) {
+        return Err(ApiError::Invalid("Enter a domain such as app.example.com."));
+    }
+    Ok(Some(domain.into()))
+}
+
+/// Says which value another service already uses.
+fn taken(error: sqlx::Error) -> ApiError {
+    let message = match error.as_database_error().and_then(|db| db.constraint()) {
+        Some("services_public_port_key") => "Another service already uses this public port.",
+        Some("services_domain_key") => "Another service already uses this domain.",
+        _ => "A service with this name already exists.",
+    };
+    ApiError::unique(error, message)
 }
 
 #[derive(Deserialize)]
@@ -232,7 +327,8 @@ pub struct NewService {
     name: String,
     /// A template's id, or "custom" to use the image, port and variables below.
     template: String,
-    public_port: Option<u16>,
+    #[serde(flatten)]
+    access: Access,
     #[serde(default)]
     image: String,
     #[serde(default)]
@@ -256,9 +352,6 @@ impl NewService {
             return Err(ApiError::Invalid(
                 "Use 1 to 40 lowercase letters, numbers or hyphens for the name. It can't start or end with a hyphen.",
             ));
-        }
-        if self.public_port == Some(0) {
-            return Err(ApiError::Invalid("Enter a public port from 1 to 65535."));
         }
         if self.template != "custom" {
             let template = templates::find(&self.template)
@@ -310,35 +403,25 @@ pub async fn create(
     Json(new): Json<NewService>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
     let (image, port, env) = new.settings()?;
+    let (public_port, domain) = new.access.check(&state, &new.template).await?;
     state.runtime.docker().await?;
     let container = format!("voltadactyl-{}-{}", new.name, random_hex(4)?);
     let query = format!(
-        "INSERT INTO services (name, template, image, port, public_port, env, container)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {COLUMNS}"
+        "INSERT INTO services (name, template, image, port, public_port, domain, env, container)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {COLUMNS}"
     );
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(new.name)
         .bind(new.template)
         .bind(image)
         .bind(i32::from(port))
-        .bind(new.public_port.map(i32::from))
+        .bind(public_port)
+        .bind(domain)
         .bind(Jsonb(env))
         .bind(container)
         .fetch_one(&state.db)
         .await
-        .map_err(|error| {
-            let port_taken = error
-                .as_database_error()
-                .is_some_and(|db| db.constraint() == Some("services_public_port_key"));
-            ApiError::unique(
-                error,
-                if port_taken {
-                    "Another service already uses this public port."
-                } else {
-                    "A service with this name already exists."
-                },
-            )
-        })?;
+        .map_err(taken)?;
     let id = row.id;
     start_in_background(&state, row)?;
     Ok((StatusCode::CREATED, Json(Created { id })))
@@ -369,6 +452,46 @@ pub async fn start(
     state.runtime.docker().await?;
     start_in_background(&state, row)?;
     Ok(StatusCode::ACCEPTED)
+}
+
+/// Changes the domain and public port, which replaces the container.
+pub async fn set_access(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(access): Json<Access>,
+) -> Result<StatusCode, ApiError> {
+    let row = find(&state, id).await?;
+    let (public_port, domain) = access.check(&state, &row.template).await?;
+    if (public_port, &domain) == (row.public_port, &row.domain) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    state.runtime.docker().await?;
+    let claim = state.runtime.claim(id, "starting")?;
+    // A task of its own, so that a closed browser tab can't stop it halfway.
+    let work = async move {
+        let _claim = claim;
+        let mut transaction = state.db.begin().await?;
+        let query = format!(
+            "UPDATE services SET public_port = $2, domain = $3 WHERE id = $1 RETURNING {COLUMNS}"
+        );
+        let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
+            .bind(id)
+            .bind(public_port)
+            .bind(domain)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(taken)?;
+        // Only saved once the new container runs, because a failure brings back the old one.
+        docker::replace(state.runtime.docker().await?, row.spec())
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, id, "couldn't replace a container");
+                ApiError::Docker(docker::explain(&error))
+            })?;
+        transaction.commit().await?;
+        Ok(StatusCode::NO_CONTENT)
+    };
+    tokio::spawn(work).await.map_err(ApiError::internal)?
 }
 
 pub async fn stop(
@@ -432,4 +555,40 @@ pub async fn logs(
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(Logs { text }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_domain;
+
+    #[test]
+    fn domains_are_cleaned_up() {
+        for text in [
+            "app.example.com",
+            " App.Example.com ",
+            "https://app.example.com/login",
+        ] {
+            assert_eq!(
+                read_domain(text).unwrap().as_deref(),
+                Some("app.example.com")
+            );
+        }
+        assert_eq!(read_domain(" ").unwrap(), None);
+    }
+
+    #[test]
+    fn bad_domains_are_rejected() {
+        for text in [
+            "localhost",
+            "10.0.0.1",
+            "app.example.com:80",
+            "-app.example.com",
+            "app..com",
+            "https://",
+            "a`)||Host(`b.com",
+            "*.example.com",
+        ] {
+            assert!(read_domain(text).is_err(), "{text}");
+        }
+    }
 }

@@ -15,12 +15,14 @@ export type Service = {
   image: string
   port: number
   public_port: number | null
+  domain: string | null
   created_at: number
   status: ServiceStatus
   error?: string
 }
 
 export type ServiceDetails = Service & {
+  can_have_domain: boolean
   connection: { label: string; value: string; secret: boolean }[]
 }
 

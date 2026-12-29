@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::mpsc::{UnboundedReceiver, unbounded_channel},
     time::{sleep, timeout},
 };
@@ -368,6 +368,8 @@ async fn invalid_services_are_rejected(db: PgPool) {
         custom("web", "nginx", 80, "no equals sign"),
         json!({ "name": "db", "template": "nonsense" }),
         json!({ "name": "db", "template": "postgres", "public_port": 0 }),
+        json!({ "name": "db", "template": "postgres", "domain": "db.example.com" }),
+        json!({ "name": "kuma", "template": "uptime-kuma", "domain": "not a domain" }),
     ] {
         let (status, _) = admin.post("/api/services", new.clone()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{new}");
@@ -405,6 +407,8 @@ async fn only_admins_manage_services(db: PgPool) {
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
     }
+    let (status, _) = sam.put("/api/services/1/access", json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(sam.delete("/api/services/1").await, StatusCode::FORBIDDEN);
 }
 
@@ -418,6 +422,19 @@ async fn wait_for(admin: &Client, uri: &str, status: &str) -> Value {
         sleep(Duration::from_millis(200)).await;
     }
     panic!("{uri} never became {status}: {}", admin.get(uri).await.1);
+}
+
+/// Waits until a Valkey service accepts connections, which is a moment after it's running.
+async fn wait_until_ready(admin: &Client, uri: &str) -> Value {
+    let service = wait_for(admin, uri, "running").await;
+    for _ in 0..100 {
+        let (_, logs) = admin.get(&format!("{uri}/logs")).await;
+        if logs["text"].as_str().unwrap().contains("Ready to accept") {
+            return service;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{uri} never got ready");
 }
 
 /// Sends the hello, and optionally some input, then collects output until this text appears
@@ -450,7 +467,7 @@ async fn a_service_runs_from_start_to_removal(db: PgPool) {
     let (status, created) = admin.post("/api/services", new.clone()).await;
     assert_eq!(status, StatusCode::CREATED);
     let uri = format!("/api/services/{}", created["id"]);
-    let service = wait_for(&admin, &uri, "running").await;
+    let service = wait_until_ready(&admin, &uri).await;
     assert_eq!(service["connection"][0]["value"], "cache");
     assert_eq!(
         admin.post("/api/services", new).await.0,
@@ -480,8 +497,38 @@ async fn a_service_runs_from_start_to_removal(db: PgPool) {
     let left = output.matches("VOLTADACTYL_TERMINAL left").count();
     assert_eq!(left, 1, "{output}");
 
-    let (_, logs) = admin.get(&format!("{uri}/logs")).await;
-    assert!(logs["text"].as_str().unwrap().contains("Ready to accept"));
+    // A public port that's taken changes nothing, and the service keeps running.
+    let access = format!("{uri}/access");
+    let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (status, body) = admin.put(&access, json!({ "public_port": port })).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(
+        body["error"].as_str().unwrap().contains("already in use"),
+        "{body}"
+    );
+    let service = wait_for(&admin, &uri, "running").await;
+    assert_eq!(service["public_port"], Value::Null);
+
+    // A free one replaces the container but keeps the data.
+    let run = async |input: &str| {
+        let (_, body) = admin.post(&format!("{uri}/terminal"), json!({})).await;
+        terminal(
+            &address,
+            &body["ticket"],
+            &format!("{input}; echo do''ne\n"),
+            "done",
+        )
+        .await
+    };
+    assert!(run("valkey-cli set fruit mango").await.contains("OK"));
+    drop(taken);
+    let (status, _) = admin.put(&access, json!({ "public_port": port })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let service = wait_until_ready(&admin, &uri).await;
+    assert_eq!(service["public_port"], port);
+    TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    assert!(run("valkey-cli get fruit").await.contains("mango"));
 
     let (status, _) = admin.post(&format!("{uri}/stop"), json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

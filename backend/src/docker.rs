@@ -4,20 +4,24 @@ use bollard::{
     Docker,
     errors::Error,
     models::{
-        ContainerCreateBody, EndpointSettings, HostConfig, HostConfigLogConfig, Mount, MountType,
+        ContainerCreateBody, ContainerInspectResponse, ContainerStateStatusEnum, EndpointSettings,
+        HostConfig, HostConfigLogConfig, Mount, MountType, NetworkConnectRequest,
         NetworkCreateRequest, NetworkingConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum,
     },
     query_parameters::{
         CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectContainerOptions,
-        InspectImageOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
-        RemoveContainerOptionsBuilder, RemoveVolumeOptionsBuilder, StartContainerOptions,
+        InspectImageOptions, InspectNetworkOptions, ListContainersOptionsBuilder,
+        LogsOptionsBuilder, RemoveContainerOptionsBuilder, RemoveVolumeOptionsBuilder,
+        RenameContainerOptionsBuilder, StartContainerOptions, StopContainerOptions,
     },
 };
 use futures_util::{StreamExt, TryStreamExt};
 
 /// Services share this network, so they can reach each other by name.
 const NETWORK: &str = "voltadactyl";
-/// Marks the containers and volumes that belong to the panel.
+/// The network of Dokploy's proxy.
+const PROXY_NETWORK: &str = "dokploy-network";
+/// Marks the containers that belong to the panel.
 const LABEL: &str = "voltadactyl.service";
 
 /// Everything needed to create a service's container.
@@ -27,6 +31,7 @@ pub struct Spec {
     pub image: String,
     pub port: i32,
     pub public_port: Option<i32>,
+    pub domain: Option<String>,
     pub env: Vec<String>,
     pub command: Option<Vec<String>>,
     pub data: Option<&'static str>,
@@ -38,12 +43,14 @@ pub async fn connect() -> Result<Docker, Error> {
         .await
 }
 
+fn is_status(error: &Error, status: u16) -> bool {
+    matches!(error, Error::DockerResponseServerError { status_code, .. } if *status_code == status)
+}
+
 /// Ignores this status code, for when what we want is already the case.
 fn allow(result: Result<(), Error>, status: u16) -> Result<(), Error> {
     match result {
-        Err(Error::DockerResponseServerError { status_code, .. }) if status_code == status => {
-            Ok(())
-        }
+        Err(error) if is_status(&error, status) => Ok(()),
         other => other,
     }
 }
@@ -66,18 +73,26 @@ pub async fn states(docker: &Docker) -> Result<HashMap<String, String>, Error> {
         .collect())
 }
 
+/// Whether Dokploy's proxy, which serves the domains, is on this server.
+pub async fn has_proxy(docker: &Docker) -> Result<bool, Error> {
+    let options = None::<InspectNetworkOptions>;
+    match docker.inspect_network(PROXY_NETWORK, options).await {
+        Ok(_) => Ok(true),
+        Err(error) if is_status(&error, 404) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Starts the service, creating its container first if there isn't one.
 pub async fn start(docker: &Docker, spec: Spec) -> Result<(), Error> {
     let container = spec.container.clone();
-    match docker
-        .inspect_container(&container, None::<InspectContainerOptions>)
-        .await
-    {
-        Ok(_) => {}
-        Err(Error::DockerResponseServerError {
-            status_code: 404, ..
-        }) => create(docker, spec).await?,
-        Err(error) => return Err(error),
+    if inspect(docker, &container).await?.is_none() {
+        let image = with_tag(&spec.image);
+        pull(docker, &image).await?;
+        let volumes = spec
+            .data
+            .map(|target| (container.clone(), target.to_owned()));
+        create(docker, spec, image, volumes.into_iter().collect()).await?;
     }
     docker
         .start_container(&container, None::<StartContainerOptions>)
@@ -85,7 +100,98 @@ pub async fn start(docker: &Docker, spec: Spec) -> Result<(), Error> {
     Ok(())
 }
 
-async fn create(docker: &Docker, spec: Spec) -> Result<(), Error> {
+/// Finds a container, bringing it back first if replacing it was cut short.
+async fn inspect(
+    docker: &Docker,
+    container: &str,
+) -> Result<Option<ContainerInspectResponse>, Error> {
+    let get = || docker.inspect_container(container, None::<InspectContainerOptions>);
+    match get().await {
+        Ok(found) => return Ok(Some(found)),
+        Err(error) if is_status(&error, 404) => {}
+        Err(error) => return Err(error),
+    }
+    match rename(docker, &previous(container), container).await {
+        Ok(()) => get().await.map(Some),
+        Err(error) if is_status(&error, 404) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The name a container has while its replacement is being started.
+fn previous(container: &str) -> String {
+    format!("{container}-previous")
+}
+
+async fn rename(docker: &Docker, from: &str, to: &str) -> Result<(), Error> {
+    let options = RenameContainerOptionsBuilder::new().name(to).build();
+    docker.rename_container(from, options).await
+}
+
+/// The volumes a container uses, with where they are inside it.
+fn volumes(container: &ContainerInspectResponse) -> Vec<(String, String)> {
+    container
+        .mounts
+        .iter()
+        .flatten()
+        .filter(|mount| mount.typ.as_deref() == Some("volume"))
+        .filter_map(|mount| Some((mount.name.clone()?, mount.destination.clone()?)))
+        .collect()
+}
+
+/// Swaps the service's container for one with new settings, on the same image and volumes.
+/// If that fails, the old container is put back.
+pub async fn replace(docker: &Docker, spec: Spec) -> Result<(), Error> {
+    let container = spec.container.clone();
+    let Some(old) = inspect(docker, &container).await? else {
+        return Ok(());
+    };
+    let status = old.state.as_ref().and_then(|state| state.status);
+    let was_stopped = status == Some(ContainerStateStatusEnum::EXITED);
+    let image = old.image.clone().unwrap_or_else(|| with_tag(&spec.image));
+
+    let previous = previous(&container);
+    remove_container(docker, &previous).await?;
+    if !was_stopped {
+        allow(
+            docker
+                .stop_container(&container, None::<StopContainerOptions>)
+                .await
+                .map(drop),
+            304,
+        )?;
+    }
+    rename(docker, &container, &previous).await?;
+
+    let start = async {
+        create(docker, spec, image, volumes(&old)).await?;
+        if !was_stopped {
+            docker
+                .start_container(&container, None::<StartContainerOptions>)
+                .await?;
+        }
+        Ok(())
+    };
+    if let Err(error) = start.await {
+        remove_container(docker, &container).await?;
+        rename(docker, &previous, &container).await?;
+        if !was_stopped {
+            // It may not have been able to run before either, so the first error matters more.
+            let _ = docker
+                .start_container(&container, None::<StartContainerOptions>)
+                .await;
+        }
+        return Err(error);
+    }
+    remove_container(docker, &previous).await
+}
+
+async fn create(
+    docker: &Docker,
+    spec: Spec,
+    image: String,
+    volumes: Vec<(String, String)>,
+) -> Result<(), Error> {
     let network = NetworkCreateRequest {
         name: NETWORK.into(),
         driver: Some("bridge".into()),
@@ -93,11 +199,11 @@ async fn create(docker: &Docker, spec: Spec) -> Result<(), Error> {
     };
     allow(docker.create_network(network).await.map(drop), 409)?;
 
-    let image = with_tag(&spec.image);
-    pull(docker, &image).await?;
-
+    let mut labels = HashMap::from([(LABEL.to_owned(), spec.name.clone())]);
+    if let Some(domain) = &spec.domain {
+        labels.extend(proxy_labels(&spec.container, domain, spec.port));
+    }
     let port = format!("{}/tcp", spec.port);
-    let labels = HashMap::from([(LABEL.to_owned(), spec.name.clone())]);
     let body = ContainerCreateBody {
         image: Some(image),
         env: Some(spec.env),
@@ -117,14 +223,17 @@ async fn create(docker: &Docker, spec: Spec) -> Result<(), Error> {
                 };
                 HashMap::from([(port, Some(vec![binding]))])
             }),
-            mounts: spec.data.map(|target| {
-                vec![Mount {
-                    typ: Some(MountType::VOLUME),
-                    source: Some(spec.container.clone()),
-                    target: Some(target.into()),
-                    ..Default::default()
-                }]
-            }),
+            mounts: Some(
+                volumes
+                    .into_iter()
+                    .map(|(name, target)| Mount {
+                        typ: Some(MountType::VOLUME),
+                        source: Some(name),
+                        target: Some(target),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
             // Keeps a chatty service from filling the disk.
             log_config: Some(HostConfigLogConfig {
                 typ: Some("json-file".into()),
@@ -150,7 +259,60 @@ async fn create(docker: &Docker, spec: Spec) -> Result<(), Error> {
         .name(&spec.container)
         .build();
     docker.create_container(Some(options), body).await?;
+
+    if spec.domain.is_some() {
+        let connect = NetworkConnectRequest {
+            container: spec.container.clone(),
+            endpoint_config: None,
+        };
+        if let Err(error) = docker.connect_network(PROXY_NETWORK, connect).await {
+            // Without this, the next start would run it without its domain.
+            remove_container(docker, &spec.container).await?;
+            return Err(error);
+        }
+    }
     Ok(())
+}
+
+/// Tells Dokploy's proxy to send a domain to this container, with a Let's Encrypt certificate.
+fn proxy_labels(id: &str, domain: &str, port: i32) -> HashMap<String, String> {
+    let rule = format!("Host(`{domain}`)");
+    [
+        ("traefik.enable".into(), "true".into()),
+        ("traefik.docker.network".into(), PROXY_NETWORK.into()),
+        (
+            format!("traefik.http.services.{id}.loadbalancer.server.port"),
+            port.to_string(),
+        ),
+        (format!("traefik.http.routers.{id}.rule"), rule.clone()),
+        (
+            format!("traefik.http.routers.{id}.entrypoints"),
+            "websecure".into(),
+        ),
+        (
+            format!("traefik.http.routers.{id}.tls.certresolver"),
+            "letsencrypt".into(),
+        ),
+        // Plain HTTP only leads to HTTPS.
+        (format!("traefik.http.routers.{id}-http.rule"), rule),
+        (
+            format!("traefik.http.routers.{id}-http.entrypoints"),
+            "web".into(),
+        ),
+        (
+            format!("traefik.http.routers.{id}-http.middlewares"),
+            format!("{id}-https"),
+        ),
+        (
+            format!("traefik.http.middlewares.{id}-https.redirectscheme.scheme"),
+            "https".into(),
+        ),
+        (
+            format!("traefik.http.middlewares.{id}-https.redirectscheme.permanent"),
+            "true".into(),
+        ),
+    ]
+    .into()
 }
 
 /// Without a tag, Docker would download every tag there is.
@@ -183,15 +345,25 @@ async fn pull(docker: &Docker, image: &str) -> Result<(), Error> {
     }
 }
 
+/// Deletes a container if it exists, but keeps its volumes.
+async fn remove_container(docker: &Docker, container: &str) -> Result<(), Error> {
+    let options = RemoveContainerOptionsBuilder::new().force(true).build();
+    allow(docker.remove_container(container, Some(options)).await, 404)
+}
+
 /// Deletes the service's container and all of its data.
 pub async fn remove(docker: &Docker, container: &str) -> Result<(), Error> {
-    let options = RemoveContainerOptionsBuilder::new()
-        .force(true)
-        .v(true)
-        .build();
-    allow(docker.remove_container(container, Some(options)).await, 404)?;
-    let options = RemoveVolumeOptionsBuilder::new().build();
-    allow(docker.remove_volume(container, Some(options)).await, 404)
+    let found = inspect(docker, container).await?;
+    remove_container(docker, container).await?;
+    remove_container(docker, &previous(container)).await?;
+    let used = found.as_ref().map(volumes).unwrap_or_default();
+    let names = used.into_iter().map(|(name, _)| name);
+    // The service's own volume can outlive its container.
+    for volume in names.chain([container.to_owned()]) {
+        let options = RemoveVolumeOptionsBuilder::new().build();
+        allow(docker.remove_volume(&volume, Some(options)).await, 404)?;
+    }
+    Ok(())
 }
 
 /// The last lines a container wrote, or nothing if there's no container.
@@ -206,9 +378,7 @@ pub async fn logs(docker: &Docker, container: &str) -> Result<String, Error> {
     while let Some(chunk) = logs.next().await {
         match chunk {
             Ok(chunk) => bytes.extend_from_slice(&chunk.into_bytes()),
-            Err(Error::DockerResponseServerError {
-                status_code: 404, ..
-            }) => break,
+            Err(error) if is_status(&error, 404) => break,
             Err(error) => return Err(error),
         }
     }
@@ -222,7 +392,7 @@ pub fn explain(error: &Error) -> String {
         other => other.to_string(),
     };
     if message.contains("port is already allocated") || message.contains("address already in use") {
-        "Its public port is already in use on this server. Remove it and pick another port.".into()
+        "The public port is already in use on this server. Pick another one.".into()
     } else {
         message
     }

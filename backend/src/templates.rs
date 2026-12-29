@@ -11,7 +11,7 @@ pub struct Template {
     pub name: &'static str,
     pub description: &'static str,
     /// "database" or "app".
-    kind: &'static str,
+    pub kind: &'static str,
     pub image: &'static str,
     /// The port it listens on inside its container.
     pub port: u16,
@@ -163,6 +163,22 @@ pub fn new_env(template: &str) -> Result<Env, ApiError> {
         .into_iter()
         .map(|(key, value)| (key.into(), value))
         .collect())
+}
+
+/// What an app needs to know about the domain it's reached at.
+pub fn domain_env(template: &str, domain: &str, public_port: Option<i32>) -> Env {
+    if template != "n8n" {
+        return Env::new();
+    }
+    let mut env = Env::from([
+        ("WEBHOOK_URL".into(), format!("https://{domain}/")),
+        ("N8N_PROXY_HOPS".into(), "1".into()),
+    ]);
+    // Its public port has no HTTPS, so logins there only work with the default from above.
+    if public_port.is_none() {
+        env.insert("N8N_SECURE_COOKIE".into(), "true".into());
+    }
+    env
 }
 
 /// The command to run instead of the image's own.

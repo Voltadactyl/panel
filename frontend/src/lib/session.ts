@@ -38,3 +38,9 @@ export async function endSession() {
   await api<void>("/logout", { method: "POST", token: await token() })
   ;(await cookies()).delete(SESSION_COOKIE)
 }
+
+/** The name this panel was opened with, which also leads to the server's other ports. */
+export async function serverName() {
+  const host = (await headers()).get("host") ?? "localhost"
+  return host.replace(/:\d+$/, "").toLowerCase()
+}

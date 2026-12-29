@@ -4,6 +4,7 @@ import { notFound } from "next/navigation"
 import { Suspense } from "react"
 
 import { addService } from "@/app/actions"
+import { AccessFields } from "@/components/access-fields"
 import { ActionForm, Field, TextField } from "@/components/action-form"
 import { LoadError } from "@/components/load-error"
 import type { Template } from "@/lib/api"
@@ -61,17 +62,9 @@ async function Content({ params }: Props) {
           hint="Other services use this name to connect. Lowercase letters, numbers and hyphens."
         />
         {!template && <CustomFields />}
-        <Field
-          label="Public port (optional)"
-          name="public_port"
-          type="number"
-          min={1}
-          max={65535}
-          className="w-32"
-          defaultValue={
-            template?.kind === "app" ? String(template.port) : undefined
-          }
-          hint="Opens this port on your server to the whole internet, without HTTPS. Leave it empty to keep the service private."
+        <AccessFields
+          withDomain={template?.kind !== "database"}
+          suggestedPort={template?.port ?? 8080}
         />
       </ActionForm>
     </div>

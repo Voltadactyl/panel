@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::{borrow::Cow, fmt::Display};
 
 use axum::{
     Json,
@@ -17,6 +17,8 @@ pub enum ApiError {
     BadGateway(&'static str),
     /// Something the panel depends on, such as Docker, isn't available.
     Unavailable(&'static str),
+    /// Docker refused, with a reason that an admin can act on.
+    Docker(String),
     /// The account has to confirm its email address first.
     Unconfirmed,
     NotFound(&'static str),
@@ -46,14 +48,15 @@ impl From<sqlx::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, message) = match self {
-            Self::Invalid(message) => (StatusCode::UNPROCESSABLE_ENTITY, message),
-            Self::Unauthorized(message) => (StatusCode::UNAUTHORIZED, message),
-            Self::Forbidden(message) => (StatusCode::FORBIDDEN, message),
-            Self::Conflict(message) => (StatusCode::CONFLICT, message),
-            Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message),
-            Self::BadGateway(message) => (StatusCode::BAD_GATEWAY, message),
-            Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
+        let (status, message): (_, Cow<str>) = match self {
+            Self::Invalid(message) => (StatusCode::UNPROCESSABLE_ENTITY, message.into()),
+            Self::Unauthorized(message) => (StatusCode::UNAUTHORIZED, message.into()),
+            Self::Forbidden(message) => (StatusCode::FORBIDDEN, message.into()),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message.into()),
+            Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.into()),
+            Self::BadGateway(message) => (StatusCode::BAD_GATEWAY, message.into()),
+            Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.into()),
+            Self::Docker(message) => (StatusCode::BAD_GATEWAY, message.into()),
             Self::Unconfirmed => {
                 return (
                     StatusCode::FORBIDDEN,
@@ -64,12 +67,12 @@ impl IntoResponse for ApiError {
                 )
                     .into_response();
             }
-            Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
+            Self::NotFound(message) => (StatusCode::NOT_FOUND, message.into()),
             Self::Internal(error) => {
                 tracing::error!(%error, "request failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Something went wrong in the backend. Check its logs.",
+                    "Something went wrong in the backend. Check its logs.".into(),
                 )
             }
         };

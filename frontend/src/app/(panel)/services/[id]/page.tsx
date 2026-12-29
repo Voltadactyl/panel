@@ -1,15 +1,17 @@
 import type { Metadata } from "next"
-import { headers } from "next/headers"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 
 import {
   removeService,
   restartService,
+  saveAccess,
   startService,
   stopService,
 } from "@/app/actions"
+import { AccessFields } from "@/components/access-fields"
 import { ActionButton } from "@/components/action-button"
+import { ActionForm } from "@/components/action-form"
 import { AutoRefresh } from "@/components/auto-refresh"
 import { Copyable } from "@/components/copyable"
 import { LoadError } from "@/components/load-error"
@@ -19,7 +21,7 @@ import { ServiceStatus } from "@/components/service-status"
 import { Terminal } from "@/components/terminal"
 import type { ServiceDetails } from "@/lib/api"
 import { stripAnsi } from "@/lib/format"
-import { authedApi } from "@/lib/session"
+import { authedApi, serverName } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Service" }
 
@@ -61,6 +63,16 @@ async function Content({ params }: Props) {
               {service.image}
             </span>
           </p>
+          {service.domain && (
+            <a
+              href={`https://${service.domain}`}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-2 inline-block font-medium break-all underline underline-offset-4"
+            >
+              {service.domain}
+            </a>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {(status === "stopped" || status === "failed") && (
@@ -125,6 +137,30 @@ async function Content({ params }: Props) {
         </section>
 
         <section>
+          <h2 className="text-xl font-bold">Access</h2>
+          <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+            {service.can_have_domain
+              ? "How people reach this service. Saving restarts it."
+              : "How to reach this database from outside the server. Saving restarts it."}
+            {service.template === "custom" &&
+              " Only files in the image's data volumes are kept."}
+          </p>
+          <ActionForm
+            action={saveAccess.bind(null, id)}
+            submitLabel="Save and restart"
+            savedMessage="Saved"
+            className="max-w-md"
+          >
+            <AccessFields
+              withDomain={service.can_have_domain}
+              domain={service.domain}
+              publicPort={service.public_port}
+              suggestedPort={service.port}
+            />
+          </ActionForm>
+        </section>
+
+        <section>
           <h2 className="mb-4 text-xl font-bold">Logs</h2>
           {!logs.ok ? (
             <LoadError message={logs.error} />
@@ -137,10 +173,4 @@ async function Content({ params }: Props) {
       </div>
     </>
   )
-}
-
-/** The name this panel was opened with, which also leads to the server's other ports. */
-async function serverName() {
-  const host = (await headers()).get("host") ?? "localhost"
-  return host.replace(/:\d+$/, "")
 }
