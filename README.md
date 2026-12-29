@@ -54,6 +54,7 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **Between services:** services on the same node share a private network and connect using each other's names.
 - **Domains:** apps and your own images can have a domain with HTTPS. This uses the proxy that comes with Dokploy, so it needs Dokploy on the server the service runs on. Point the domain to that server with an A record first.
 - **Public ports:** any service can also have a port that's open to the whole internet, without HTTPS. Without a domain or a public port, a service is private.
+- **Suspend and reinstall:** a suspended service can't run, but keeps its data. Reinstalling deletes its data and keeps its settings and passwords.
 - **Data:** removing a service permanently deletes its data. The panel doesn't make backups.
 
 The panel controls Docker through `/var/run/docker.sock`, so **an admin account has full control over the server**. Only make people you trust with that admins. Service passwords are stored unencrypted in the panel's database.

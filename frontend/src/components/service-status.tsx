@@ -7,6 +7,8 @@ const STATUSES: Record<Status, { label: string; dot: string }> = {
   starting: { label: "Starting…", dot: "bg-primary animate-pulse" },
   stopping: { label: "Stopping…", dot: "bg-primary animate-pulse" },
   removing: { label: "Removing…", dot: "bg-primary animate-pulse" },
+  reinstalling: { label: "Reinstalling…", dot: "bg-primary animate-pulse" },
+  suspended: { label: "Suspended", dot: "bg-muted-foreground" },
   stopped: { label: "Stopped", dot: "border-2 border-muted-foreground" },
   crashing: { label: "Keeps crashing", dot: "bg-destructive" },
   failed: { label: "Failed", dot: "bg-destructive" },

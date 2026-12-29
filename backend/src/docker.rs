@@ -31,6 +31,9 @@ const PROXY_NETWORK: &str = "dokploy-network";
 /// Marks the containers that belong to the panel.
 const LABEL: &str = "voltadactyl.service";
 
+/// Marks a container that replaced a stopped one and hasn't run yet.
+const STOPPED_LABEL: &str = "voltadactyl.stopped";
+
 /// Everything needed to create a service's container.
 pub struct Spec {
     pub container: String,
@@ -50,6 +53,7 @@ pub struct Spec {
     pub is_game: bool,
     pub data: Option<&'static str>,
     pub limits: Limits,
+    pub is_suspended: bool,
 }
 
 /// How much of the server a service may use.
@@ -117,12 +121,19 @@ pub async fn start(docker: &Docker, spec: Spec) -> Result<(), Error> {
         let volumes = spec
             .data
             .map(|target| (container.clone(), target.to_owned()));
-        create(docker, spec, image, volumes.into_iter().collect()).await?;
+        create(docker, spec, image, volumes.into_iter().collect(), false).await?;
     }
     docker
         .start_container(&container, None::<StartContainerOptions>)
         .await?;
     Ok(())
+}
+
+/// Stops a container, if it exists and runs.
+pub async fn stop(docker: &Docker, container: &str) -> Result<(), Error> {
+    let options = None::<StopContainerOptions>;
+    let stopped = docker.stop_container(container, options).await;
+    allow(allow(stopped.map(drop), 304), 404)
 }
 
 /// Finds a container, bringing it back first if replacing it was cut short.
@@ -186,7 +197,17 @@ async fn swap(docker: &Docker, spec: Spec, image: Option<String>) -> Result<(), 
         return Ok(());
     };
     let status = old.state.as_ref().and_then(|state| state.status);
-    let was_stopped = status == Some(ContainerStateStatusEnum::EXITED);
+    let was_stopped = match status {
+        Some(ContainerStateStatusEnum::EXITED) => true,
+        Some(ContainerStateStatusEnum::CREATED) => {
+            let labels = old
+                .config
+                .as_ref()
+                .and_then(|config| config.labels.as_ref());
+            labels.is_some_and(|labels| labels.contains_key(STOPPED_LABEL))
+        }
+        _ => spec.is_suspended,
+    };
     let is_new = image.is_some();
     let image = image
         .or(old.image.clone())
@@ -195,18 +216,12 @@ async fn swap(docker: &Docker, spec: Spec, image: Option<String>) -> Result<(), 
     let previous = previous(&container);
     remove_container(docker, &previous).await?;
     if !was_stopped {
-        allow(
-            docker
-                .stop_container(&container, None::<StopContainerOptions>)
-                .await
-                .map(drop),
-            304,
-        )?;
+        stop(docker, &container).await?;
     }
     rename(docker, &container, &previous).await?;
 
     let start = async {
-        create(docker, spec, image, volumes(&old)).await?;
+        create(docker, spec, image, volumes(&old), was_stopped).await?;
         if !was_stopped {
             docker
                 .start_container(&container, None::<StartContainerOptions>)
@@ -256,6 +271,7 @@ async fn create(
     spec: Spec,
     image: String,
     volumes: Vec<(String, String)>,
+    stays_stopped: bool,
 ) -> Result<(), Error> {
     let network = NetworkCreateRequest {
         name: NETWORK.into(),
@@ -265,6 +281,9 @@ async fn create(
     allow(docker.create_network(network).await.map(drop), 409)?;
 
     let mut labels = HashMap::from([(LABEL.to_owned(), spec.name.clone())]);
+    if stays_stopped {
+        labels.insert(STOPPED_LABEL.into(), "true".into());
+    }
     if let Some(domain) = &spec.domain {
         labels.extend(proxy_labels(&spec.container, domain, spec.port));
     }

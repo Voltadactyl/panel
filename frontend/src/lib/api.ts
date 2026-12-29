@@ -4,6 +4,8 @@ export type ServiceStatus =
   | "starting"
   | "stopping"
   | "removing"
+  | "reinstalling"
+  | "suspended"
   | "stopped"
   | "crashing"
   | "failed"

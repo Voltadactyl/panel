@@ -122,7 +122,7 @@ impl Drop for Claim {
 }
 
 const COLUMNS: &str = "id, name, template, image, port, public_port, domain, env, container,
-                       memory_mb, cpu_millis, disk_mb, node_id,
+                       memory_mb, cpu_millis, disk_mb, suspended, node_id,
                        (SELECT name FROM nodes WHERE nodes.id = node_id) AS node_name,
                        (SELECT host FROM nodes WHERE nodes.id = node_id) AS node_host,
                        (SELECT image FROM sources WHERE service_id = services.id) AS built_image,
@@ -142,6 +142,7 @@ struct Row {
     memory_mb: Option<i32>,
     cpu_millis: Option<i32>,
     disk_mb: Option<i32>,
+    suspended: bool,
     node_id: i64,
     node_name: String,
     node_host: Option<String>,
@@ -151,6 +152,16 @@ struct Row {
 }
 
 impl Row {
+    /// Refuses to run a suspended service.
+    fn check_active(&self) -> Result<(), ApiError> {
+        if self.suspended {
+            return Err(ApiError::Conflict(
+                "This service is suspended. Unsuspend it first.",
+            ));
+        }
+        Ok(())
+    }
+
     fn spec(mut self) -> docker::Spec {
         self.env.0.extend(templates::derived_env(
             &self.template,
@@ -191,12 +202,14 @@ impl Row {
                 memory_mb: self.memory_mb,
                 cpu_millis: self.cpu_millis,
             },
+            is_suspended: self.suspended,
         }
     }
 
     fn describe(self, work: Option<&Work>, states: Option<&HashMap<String, String>>) -> Service {
         let (status, error) = match work {
             Some(Work::Busy(doing)) => (*doing, None),
+            _ if self.suspended => ("suspended", None),
             Some(Work::Failed(message)) => ("failed", Some(message.clone())),
             None => match states {
                 None => ("unknown", None),
@@ -236,7 +249,8 @@ pub struct Service {
     node: Option<String>,
     /// Unix timestamp in seconds.
     created_at: i64,
-    /// building, starting, stopping, removing, running, crashing, stopped, failed or unknown.
+    /// building, starting, stopping, removing, running, crashing, stopped, suspended,
+    /// failed or unknown.
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -705,6 +719,7 @@ pub async fn deploy(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
+    row.check_active()?;
     find_source(&state, id).await?;
     state.nodes.docker(row.node_id).await?;
     deploy_in_background(&state, id)?;
@@ -718,6 +733,7 @@ pub async fn set_source(
     Json(new): Json<NewRepo>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
+    row.check_active()?;
     let saved = find_source(&state, id).await?;
     let source = new.check(saved.token).await?;
     state.nodes.docker(row.node_id).await?;
@@ -851,7 +867,8 @@ pub async fn deploy_new_commits(state: AppState) {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let watched: Result<Vec<Watched>, _> = sqlx::query_as(
             "SELECT service_id, node_id, seen, repo, branch, dockerfile, token, auto_deploy
-             FROM sources JOIN services ON services.id = service_id WHERE auto_deploy",
+             FROM sources JOIN services ON services.id = service_id
+             WHERE auto_deploy AND NOT suspended",
         )
         .fetch_all(&state.db)
         .await;
@@ -980,9 +997,70 @@ pub async fn start(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
+    row.check_active()?;
     state.nodes.docker(row.node_id).await?;
     start_in_background(&state, row)?;
     Ok(StatusCode::ACCEPTED)
+}
+
+/// Deletes all data of a service and starts it again with the same settings.
+pub async fn reinstall(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let row = find(&state, id).await?;
+    row.check_active()?;
+    let docker = state.nodes.docker(row.node_id).await?;
+    let claim = state.runtime.claim(id, "reinstalling")?;
+    tokio::spawn(async move {
+        let work = async {
+            docker::remove(&docker, &row.container).await?;
+            // Without an image, the first deploy hasn't worked yet, so there's nothing to run.
+            if row.template == GITHUB && row.built_image.is_none() {
+                return Ok(());
+            }
+            docker::start(&docker, row.spec()).await
+        };
+        if let Err(error) = work.await {
+            tracing::error!(%error, id, "couldn't reinstall a service");
+            claim.fail(docker::explain(&error));
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Stops a service until it's unsuspended.
+pub async fn suspend(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let row = find(&state, id).await?;
+    let docker = state.nodes.docker(row.node_id).await?;
+    let _claim = state.runtime.claim(id, "stopping")?;
+    docker::stop(&docker, &row.container)
+        .await
+        .map_err(ApiError::internal)?;
+    set_suspended(&state, id, true).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Lets a service run again. It stays stopped until someone starts it.
+pub async fn unsuspend(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    find(&state, id).await?;
+    set_suspended(&state, id, false).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_suspended(state: &AppState, id: i64, suspended: bool) -> Result<(), ApiError> {
+    sqlx::query("UPDATE services SET suspended = $2 WHERE id = $1")
+        .bind(id)
+        .bind(suspended)
+        .execute(&state.db)
+        .await?;
+    Ok(())
 }
 
 /// Changes the domain and public port, which replaces the container.
@@ -1113,6 +1191,7 @@ pub async fn restart(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
+    row.check_active()?;
     let docker = state.nodes.docker(row.node_id).await?;
     let _claim = state.runtime.claim(id, "starting")?;
     docker

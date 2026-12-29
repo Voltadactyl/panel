@@ -3,6 +3,7 @@ import { notFound } from "next/navigation"
 import { Suspense } from "react"
 
 import {
+  reinstallService,
   removeService,
   restartService,
   saveAccess,
@@ -11,6 +12,8 @@ import {
   deployService,
   startService,
   stopService,
+  suspendService,
+  unsuspendService,
 } from "@/app/actions"
 import { AccessFields } from "@/components/access-fields"
 import { ActionButton } from "@/components/action-button"
@@ -156,6 +159,7 @@ async function Content({ params }: Props) {
             // The page already shows it above if there's no version running.
             error={service.error ? null : service.source.error}
             building={status === "building"}
+            suspended={status === "suspended"}
             checkError={service.check_error}
           />
         )}
@@ -250,8 +254,68 @@ async function Content({ params }: Props) {
             <p className="text-muted-foreground">Nothing logged yet.</p>
           )}
         </section>
+
+        <section>
+          <h2 className="text-xl font-bold">Manage</h2>
+          <dl className="mt-3 border-t">
+            <Manage
+              title={status === "suspended" ? "Unsuspend" : "Suspend"}
+              description={
+                status === "suspended"
+                  ? "Lets it run again. Start it yourself afterwards."
+                  : "Stops it and keeps anyone from starting it. Its data stays."
+              }
+            >
+              {status === "suspended" ? (
+                <ActionButton
+                  action={unsuspendService.bind(null, id)}
+                  label="Unsuspend"
+                />
+              ) : (
+                <ActionButton
+                  action={suspendService.bind(null, id)}
+                  label="Suspend"
+                />
+              )}
+            </Manage>
+            {status !== "suspended" && (
+              <Manage
+                title="Reinstall"
+                description="Deletes its data and starts over with the same settings and passwords."
+              >
+                <RemoveButton
+                  verb="Reinstall"
+                  name={name}
+                  action={reinstallService.bind(null, id)}
+                  label="Delete data and reinstall"
+                  description="This permanently deletes all of the service's data. Its settings and passwords stay."
+                />
+              </Manage>
+            )}
+          </dl>
+        </section>
       </div>
     </>
+  )
+}
+
+function Manage({
+  title,
+  description,
+  children,
+}: {
+  title: string
+  description: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 border-b py-4">
+      <div className="max-w-xl">
+        <dt className="font-medium">{title}</dt>
+        <dd className="text-sm text-muted-foreground">{description}</dd>
+      </div>
+      <dd>{children}</dd>
+    </div>
   )
 }
 
@@ -260,12 +324,14 @@ function Deployment({
   source,
   error,
   building,
+  suspended,
   checkError,
 }: {
   id: number
   source: Source
   error: string | null
   building: boolean
+  suspended: boolean
   checkError: string | null
 }) {
   const url = `https://github.com/${source.repo}`
@@ -297,7 +363,7 @@ function Deployment({
             )}
           </p>
         </div>
-        {!building && (
+        {!building && !suspended && (
           <ActionButton
             action={deployService.bind(null, id)}
             label="Deploy now"

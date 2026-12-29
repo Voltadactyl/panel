@@ -17,16 +17,20 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 
+/** A button that asks before it does something that can't be undone. */
 export function RemoveButton({
   name,
   action,
   label,
   description,
+  verb = "Remove",
 }: {
   name: string
   action: () => Promise<FormState>
   label: string
   description: string
+  /** Anything else than removing gets a button with text instead of a bin. */
+  verb?: "Remove" | "Reinstall"
 }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
@@ -50,14 +54,20 @@ export function RemoveButton({
     >
       <AlertDialogTrigger
         render={
-          <Button variant="ghost" size="icon" aria-label={`Remove ${name}`} />
+          verb === "Remove" ? (
+            <Button variant="ghost" size="icon" aria-label={`Remove ${name}`} />
+          ) : (
+            <Button variant="outline" />
+          )
         }
       >
-        <Trash2 />
+        {verb === "Remove" ? <Trash2 /> : verb}
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Remove {name}?</AlertDialogTitle>
+          <AlertDialogTitle>
+            {verb} {name}?
+          </AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         {error && (
@@ -72,7 +82,7 @@ export function RemoveButton({
             onClick={remove}
             disabled={pending}
           >
-            {pending ? "Removing…" : label}
+            {pending ? `${verb.replace(/e$/, "")}ing…` : label}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -98,9 +98,7 @@ export async function saveSource(
 }
 
 export async function deployService(id: number): Promise<FormState> {
-  return finish(
-    await authedApi(`/services/${Number(id)}/deploy`, { method: "POST" })
-  )
+  return act(id, "deploy")
 }
 
 function readLimits(values: Record<string, string>) {
@@ -164,22 +162,35 @@ export async function addService(
   redirect(`/services/${result.data.id}`)
 }
 
-export async function startService(id: number): Promise<FormState> {
+/** Something to do to a service that needs no further details. */
+async function act(id: number, action: string): Promise<FormState> {
   return finish(
-    await authedApi(`/services/${Number(id)}/start`, { method: "POST" })
+    await authedApi(`/services/${Number(id)}/${action}`, { method: "POST" })
   )
+}
+
+export async function startService(id: number): Promise<FormState> {
+  return act(id, "start")
 }
 
 export async function stopService(id: number): Promise<FormState> {
-  return finish(
-    await authedApi(`/services/${Number(id)}/stop`, { method: "POST" })
-  )
+  return act(id, "stop")
 }
 
 export async function restartService(id: number): Promise<FormState> {
-  return finish(
-    await authedApi(`/services/${Number(id)}/restart`, { method: "POST" })
-  )
+  return act(id, "restart")
+}
+
+export async function reinstallService(id: number): Promise<FormState> {
+  return act(id, "reinstall")
+}
+
+export async function suspendService(id: number): Promise<FormState> {
+  return act(id, "suspend")
+}
+
+export async function unsuspendService(id: number): Promise<FormState> {
+  return act(id, "unsuspend")
 }
 
 export async function removeService(id: number): Promise<FormState> {

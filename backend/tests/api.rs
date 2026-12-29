@@ -925,6 +925,44 @@ async fn remove(admin: &Client, uri: &str) {
     panic!("{uri} couldn't be removed");
 }
 
+#[sqlx::test]
+async fn services_can_be_suspended_and_reinstalled(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let new = json!({ "name": "wipe", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let id = &created["id"];
+    let uri = format!("/api/services/{id}");
+    let act = async |action: &str| admin.post(&format!("{uri}/{action}"), json!({})).await.0;
+    wait_until_ready(&admin, &uri).await;
+    let password = admin.get(&uri).await.1["connection"][2]["value"].clone();
+    run_in(&db, id, "valkey-cli set fruit mango; valkey-cli save").await;
+
+    assert_eq!(act("suspend").await, StatusCode::NO_CONTENT);
+    assert_eq!(admin.get(&uri).await.1["status"], "suspended");
+    for action in ["start", "restart", "reinstall"] {
+        assert_eq!(act(action).await, StatusCode::CONFLICT, "{action}");
+    }
+    // Changing its settings, even twice, doesn't start it.
+    for memory in [100, 200] {
+        let limits = json!({ "memory_mb": memory });
+        let (status, _) = admin.put(&format!("{uri}/settings"), limits).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(act("unsuspend").await, StatusCode::NO_CONTENT);
+    assert_eq!(admin.get(&uri).await.1["status"], "stopped");
+    assert_eq!(act("start").await, StatusCode::ACCEPTED);
+    wait_until_ready(&admin, &uri).await;
+    let get = "valkey-cli get fruit";
+    assert_eq!(run_in(&db, id, get).await.trim(), "mango");
+
+    assert_eq!(act("reinstall").await, StatusCode::ACCEPTED);
+    let service = wait_until_ready(&admin, &uri).await;
+    assert_eq!(service["memory_mb"], 200);
+    assert_eq!(service["connection"][2]["value"], password);
+    assert_eq!(run_in(&db, id, get).await.trim(), "");
+    remove(&admin, &uri).await;
+}
+
 /// Runs a command in a service's container and returns what it printed.
 async fn run_in(db: &PgPool, id: &Value, command: &str) -> String {
     let container: String = sqlx::query_scalar("SELECT container FROM services WHERE id = $1")
