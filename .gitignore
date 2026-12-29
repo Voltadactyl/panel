@@ -1,0 +1,20 @@
+# Rust
+/backend/target/
+
+# Local database
+*.db
+*.db-shm
+*.db-wal
+
+# Node (Next.js has its own rules in frontend/.gitignore)
+node_modules/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
