@@ -25,6 +25,10 @@ export function AddService({ templates }: { templates: Template[] }) {
         label="Add app"
         templates={templates.filter(({ kind }) => kind === "app")}
       />
+      <TemplateMenu
+        label="Add game server"
+        templates={templates.filter(({ kind }) => kind === "game")}
+      />
       <Link
         href="/services/new/custom"
         className={cn(buttonVariants({ variant: "outline", size: "lg" }))}

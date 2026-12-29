@@ -10,7 +10,7 @@ pub struct Template {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
-    /// "database" or "app".
+    /// "database", "app" or "game".
     pub kind: &'static str,
     pub image: &'static str,
     /// The port it listens on inside its container.
@@ -18,6 +18,79 @@ pub struct Template {
     /// Where it keeps its data, if it has any.
     #[serde(skip)]
     pub data: Option<&'static str>,
+    /// What only games need.
+    #[serde(flatten)]
+    pub game: Option<Game>,
+}
+
+#[derive(Serialize)]
+pub struct Game {
+    /// The ports that players use, which all get the service's public port.
+    #[serde(skip)]
+    pub ports: &'static [&'static str],
+    /// The memory limit it starts with, in MB.
+    memory_mb: i32,
+    /// The license to agree to.
+    pub eula: Option<&'static str>,
+    pub settings: &'static [Setting],
+    /// How to use the game's own commands in the terminal.
+    console: Option<&'static str>,
+}
+
+/// Something to choose about a game, which is passed on as an environment variable.
+#[derive(Serialize)]
+pub struct Setting {
+    pub name: &'static str,
+    label: &'static str,
+    kind: Kind,
+    default: &'static str,
+    hint: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Text,
+    Number,
+    /// Values with their labels.
+    Choice(&'static [(&'static str, &'static str)]),
+}
+
+impl Setting {
+    fn accepts(&self, value: &str) -> bool {
+        match self.kind {
+            Kind::Text => {
+                (1..=60).contains(&value.chars().count()) && !value.contains(char::is_control)
+            }
+            Kind::Number => value.parse().is_ok_and(|n: u16| (1..=1000).contains(&n)),
+            Kind::Choice(choices) => choices.iter().any(|(choice, _)| *choice == value),
+        }
+    }
+}
+
+const MINECRAFT_EULA: &str = "https://www.minecraft.net/eula";
+
+const DIFFICULTY: Setting = Setting {
+    name: "DIFFICULTY",
+    label: "Difficulty",
+    kind: Kind::Choice(&[
+        ("peaceful", "Peaceful"),
+        ("easy", "Easy"),
+        ("normal", "Normal"),
+        ("hard", "Hard"),
+    ]),
+    default: "normal",
+    hint: None,
+};
+
+const fn max_players(default: &'static str) -> Setting {
+    Setting {
+        name: "MAX_PLAYERS",
+        label: "Most players at once",
+        kind: Kind::Number,
+        default,
+        hint: None,
+    }
 }
 
 pub const TEMPLATES: &[Template] = &[
@@ -29,6 +102,7 @@ pub const TEMPLATES: &[Template] = &[
         image: "postgres:17-alpine",
         port: 5432,
         data: Some("/var/lib/postgresql/data"),
+        game: None,
     },
     Template {
         id: "mysql",
@@ -38,6 +112,7 @@ pub const TEMPLATES: &[Template] = &[
         image: "mysql:8.4",
         port: 3306,
         data: Some("/var/lib/mysql"),
+        game: None,
     },
     Template {
         id: "mariadb",
@@ -47,6 +122,7 @@ pub const TEMPLATES: &[Template] = &[
         image: "mariadb:11.8",
         port: 3306,
         data: Some("/var/lib/mysql"),
+        game: None,
     },
     Template {
         id: "mongodb",
@@ -56,6 +132,7 @@ pub const TEMPLATES: &[Template] = &[
         image: "mongo:8.0",
         port: 27017,
         data: Some("/data/db"),
+        game: None,
     },
     Template {
         id: "redis",
@@ -65,6 +142,7 @@ pub const TEMPLATES: &[Template] = &[
         image: "redis:8-alpine",
         port: 6379,
         data: Some("/data"),
+        game: None,
     },
     Template {
         id: "valkey",
@@ -74,6 +152,7 @@ pub const TEMPLATES: &[Template] = &[
         image: "valkey/valkey:9-alpine",
         port: 6379,
         data: Some("/data"),
+        game: None,
     },
     Template {
         id: "adminer",
@@ -83,6 +162,7 @@ pub const TEMPLATES: &[Template] = &[
         image: "adminer:5",
         port: 8080,
         data: None,
+        game: None,
     },
     Template {
         id: "uptime-kuma",
@@ -92,6 +172,7 @@ pub const TEMPLATES: &[Template] = &[
         image: "louislam/uptime-kuma:2",
         port: 3001,
         data: Some("/app/data"),
+        game: None,
     },
     Template {
         id: "n8n",
@@ -101,6 +182,129 @@ pub const TEMPLATES: &[Template] = &[
         image: "n8nio/n8n:2",
         port: 5678,
         data: Some("/home/node/.n8n"),
+        game: None,
+    },
+    Template {
+        id: "minecraft",
+        name: "Minecraft: Java Edition",
+        description: "For players on a computer",
+        kind: "game",
+        image: "itzg/minecraft-server:latest",
+        port: 25565,
+        data: Some("/data"),
+        game: Some(Game {
+            ports: &["25565/tcp"],
+            memory_mb: 3072,
+            eula: Some(MINECRAFT_EULA),
+            settings: &[
+                Setting {
+                    name: "TYPE",
+                    label: "Server type",
+                    kind: Kind::Choice(&[
+                        ("PAPER", "Paper, for plugins"),
+                        ("VANILLA", "Vanilla"),
+                        ("FABRIC", "Fabric, for mods"),
+                        ("FORGE", "Forge, for mods"),
+                        ("NEOFORGE", "NeoForge, for mods"),
+                    ]),
+                    default: "PAPER",
+                    hint: None,
+                },
+                Setting {
+                    name: "VERSION",
+                    label: "Minecraft version",
+                    kind: Kind::Text,
+                    default: "LATEST",
+                    hint: Some("LATEST, or a version such as 1.21.4"),
+                },
+                DIFFICULTY,
+                max_players("20"),
+            ],
+            console: Some("Type rcon-cli to open the server console."),
+        }),
+    },
+    Template {
+        id: "minecraft-bedrock",
+        name: "Minecraft: Bedrock Edition",
+        description: "For players on phones and consoles",
+        kind: "game",
+        image: "itzg/minecraft-bedrock-server:latest",
+        port: 19132,
+        data: Some("/data"),
+        game: Some(Game {
+            // Players connect to the first one and then play over the second.
+            ports: &["19132/tcp", "19140/udp"],
+            memory_mb: 2048,
+            eula: Some(MINECRAFT_EULA),
+            settings: &[
+                Setting {
+                    name: "SERVER_NAME",
+                    label: "Server name",
+                    kind: Kind::Text,
+                    default: "Voltadactyl",
+                    hint: Some("Players see this in their server list."),
+                },
+                Setting {
+                    name: "GAMEMODE",
+                    label: "Game mode",
+                    kind: Kind::Choice(&[
+                        ("survival", "Survival"),
+                        ("creative", "Creative"),
+                        ("adventure", "Adventure"),
+                    ]),
+                    default: "survival",
+                    hint: None,
+                },
+                DIFFICULTY,
+                max_players("10"),
+            ],
+            console: Some(
+                "Run commands with send-command, such as send-command list. The answer appears in the logs.",
+            ),
+        }),
+    },
+    Template {
+        id: "terraria",
+        name: "Terraria",
+        description: "With TShock, for plugins and permissions",
+        kind: "game",
+        image: "ryshe/terraria:latest",
+        port: 7777,
+        data: Some("/root/.local/share/Terraria/Worlds"),
+        game: Some(Game {
+            ports: &["7777/tcp"],
+            memory_mb: 2048,
+            eula: None,
+            settings: &[
+                Setting {
+                    name: "WORLD_SIZE",
+                    label: "World size",
+                    kind: Kind::Choice(&[("1", "Small"), ("2", "Medium"), ("3", "Large")]),
+                    default: "2",
+                    hint: Some("Only used to make the world, the first time it starts."),
+                },
+                max_players("8"),
+            ],
+            console: Some(
+                "Send commands with echo, such as echo help > /tmp/console. The answer appears in the logs.",
+            ),
+        }),
+    },
+    Template {
+        id: "factorio",
+        name: "Factorio",
+        description: "Build and automate a factory together",
+        kind: "game",
+        image: "factoriotools/factorio:stable",
+        port: 34197,
+        data: Some("/factorio"),
+        game: Some(Game {
+            ports: &["34197/udp"],
+            memory_mb: 2048,
+            eula: None,
+            settings: &[],
+            console: Some("Run commands with rcon, such as rcon /players."),
+        }),
     },
 ];
 
@@ -157,6 +361,12 @@ pub fn new_env(template: &str) -> Result<Env, ApiError> {
             // Its default needs IPv6, which some servers have turned off.
             ("N8N_LISTEN_ADDRESS", "0.0.0.0".into()),
         ],
+        "minecraft" => vec![("EULA", "TRUE".into())],
+        "minecraft-bedrock" => vec![
+            ("EULA", "TRUE".into()),
+            // Otherwise it refuses every player until they're on a list.
+            ("ALLOW_LIST", "false".into()),
+        ],
         _ => vec![],
     };
     Ok(pairs
@@ -165,20 +375,90 @@ pub fn new_env(template: &str) -> Result<Env, ApiError> {
         .collect())
 }
 
-/// What an app needs to know about the domain it's reached at.
-pub fn domain_env(template: &str, domain: &str, public_port: Option<i32>) -> Env {
-    if template != "n8n" {
-        return Env::new();
-    }
-    let mut env = Env::from([
-        ("WEBHOOK_URL".into(), format!("https://{domain}/")),
-        ("N8N_PROXY_HOPS".into(), "1".into()),
-    ]);
-    // Its public port has no HTTPS, so logins there only work with the default from above.
-    if public_port.is_none() {
-        env.insert("N8N_SECURE_COOKIE".into(), "true".into());
+/// The settings to save for a game, using the defaults for what's left out.
+pub fn read_settings(game: &Game, chosen: &Env) -> Result<Env, ApiError> {
+    game.settings
+        .iter()
+        .map(|setting| {
+            let value = chosen.get(setting.name).map_or("", |value| value.trim());
+            let value = if value.is_empty() {
+                setting.default
+            } else {
+                value
+            };
+            if setting.accepts(value) {
+                Ok((setting.name.into(), value.into()))
+            } else {
+                Err(ApiError::Refused(format!(
+                    "This value doesn't work for \"{}\".",
+                    setting.label
+                )))
+            }
+        })
+        .collect()
+}
+
+/// What a service needs to know about how it's reached and what it may use.
+pub fn derived_env(
+    template: &str,
+    domain: Option<&str>,
+    public_port: Option<i32>,
+    memory_mb: Option<i32>,
+) -> Env {
+    let mut env = Env::new();
+    match template {
+        "n8n" => {
+            let Some(domain) = domain else { return env };
+            env.insert("WEBHOOK_URL".into(), format!("https://{domain}/"));
+            env.insert("N8N_PROXY_HOPS".into(), "1".into());
+            // Its public port has no HTTPS, so logins there only work with the default from above.
+            if public_port.is_none() {
+                env.insert("N8N_SECURE_COOKIE".into(), "true".into());
+            }
+        }
+        // Java needs some memory besides this.
+        "minecraft" => {
+            if let Some(limit) = memory_mb {
+                env.insert("MEMORY".into(), format!("{}M", limit / 4 * 3));
+            }
+        }
+        // It tells players where to continue, so it has to know its address and public port.
+        "minecraft-bedrock" => {
+            if let Some(port) = public_port {
+                env.insert(
+                    "SERVER_UDP_PORTS".into(),
+                    format!("<public_ipv4>:{port}:19140"),
+                );
+            }
+        }
+        _ => {}
     }
     env
+}
+
+/// The program to run instead of the image's own, for images that need some preparation.
+pub fn entrypoint(template: &str) -> Option<Vec<String>> {
+    let script = match template {
+        // It only saves the world when told to exit in its console, so do that when stopping.
+        "terraria" => {
+            "cp -n /plugins/* ServerPlugins/; \
+             [ -p /tmp/console ] || mkfifo /tmp/console; \
+             ./TShock.Server -configpath \"$CONFIGPATH\" -logpath \"$LOGPATH\" \
+             -world \"$CONFIGPATH/world.wld\" -autocreate \"$WORLD_SIZE\" \
+             -maxplayers \"$MAX_PLAYERS\" < /tmp/console & \
+             server=$!; exec 3> /tmp/console; trap 'echo exit >&3' TERM; \
+             while kill -0 $server 2> /dev/null; do wait $server; done"
+        }
+        // The example is for a server in the public list, which needs a Factorio account.
+        "factorio" => {
+            "mkdir -p \"$CONFIG\"; settings=\"$CONFIG/server-settings.json\"; \
+             [ -f \"$settings\" ] || sed 's/\"public\": true/\"public\": false/' \
+             /opt/factorio/data/server-settings.example.json > \"$settings\"; \
+             exec /docker-entrypoint.sh"
+        }
+        _ => return None,
+    };
+    Some(["/bin/sh", "-c", script].map(String::from).into())
 }
 
 /// The command to run instead of the image's own.
@@ -215,6 +495,9 @@ pub fn connection(template: &str, host: &str, port: i32, env: &Env) -> Vec<Detai
     };
     let get = |key: &str| env.get(key).map_or("", String::as_str);
 
+    if find(template).is_some_and(|template| template.game.is_some()) {
+        return vec![];
+    }
     let mut details = vec![plain("Host", host), plain("Port", &port.to_string())];
     let (scheme, user, password, database, root) = match template {
         "postgres" => (

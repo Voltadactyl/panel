@@ -370,6 +370,15 @@ async fn invalid_services_are_rejected(db: PgPool) {
         json!({ "name": "db", "template": "postgres", "public_port": 0 }),
         json!({ "name": "db", "template": "postgres", "domain": "db.example.com" }),
         json!({ "name": "kuma", "template": "uptime-kuma", "domain": "not a domain" }),
+        // Games need a port, their license accepted and settings that exist.
+        json!({ "name": "mine", "template": "minecraft", "accept_eula": true }),
+        json!({ "name": "mine", "template": "minecraft", "public_port": 25565 }),
+        json!({ "name": "mine", "template": "minecraft", "public_port": 25565, "accept_eula": true,
+                "settings": { "TYPE": "nonsense" } }),
+        json!({ "name": "mine", "template": "minecraft", "public_port": 25565, "accept_eula": true,
+                "settings": { "MAX_PLAYERS": "-1" } }),
+        json!({ "name": "game", "template": "factorio", "public_port": 34197,
+                "domain": "game.example.com" }),
     ] {
         let (status, _) = admin.post("/api/services", new.clone()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{new}");

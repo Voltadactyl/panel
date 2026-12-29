@@ -9,12 +9,15 @@ import type { Allocation, Node } from "@/lib/api"
 /** Where a service runs and how it's reached from outside. */
 export function AccessFields({
   withDomain,
+  isGame = false,
   domain,
   publicPort,
   allocations,
   ...placement
 }: {
   withDomain: boolean
+  /** Players need a port, so it can't be left out. */
+  isGame?: boolean
   domain?: string | null
   publicPort?: number | null
   allocations: Allocation[]
@@ -72,9 +75,11 @@ export function AccessFields({
         defaultValue={publicPort ? String(publicPort) : ""}
         hint={
           <>
-            {withDomain
-              ? "Also opens this port to the whole internet, without HTTPS. You don't need it if you use a domain."
-              : "Opens this port to the whole internet, unencrypted."}{" "}
+            {isGame
+              ? "Players connect to this port."
+              : withDomain
+                ? "Also opens this port to the whole internet, without HTTPS. You don't need it if you use a domain."
+                : "Opens this port to the whole internet, unencrypted."}{" "}
             {ports.length === 0 && "This node has no free ports. "}
             {chosen !== undefined && (
               <Link
@@ -87,7 +92,7 @@ export function AccessFields({
           </>
         }
       >
-        <option value="">None</option>
+        {(!isGame || ports.length === 0) && <option value="">None</option>}
         {ports.map((port) => (
           <option key={port}>{port}</option>
         ))}

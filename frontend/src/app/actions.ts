@@ -68,6 +68,15 @@ async function readAccess(
   return { public_port, domain }
 }
 
+/** Reads the settings of a game, which have their own prefix in forms. */
+function readSettings(values: Record<string, string>) {
+  return Object.fromEntries(
+    Object.entries(values)
+      .filter(([name]) => name.startsWith("setting."))
+      .map(([name, value]) => [name.slice("setting.".length), value])
+  )
+}
+
 function readLimits(values: Record<string, string>) {
   const number = (text?: string) => (text ? Number(text) : null)
   return {
@@ -81,7 +90,11 @@ export async function saveSettings(
   form: FormData
 ): Promise<FormState> {
   const values = read(form)
-  const body = { variables: values.variables, ...readLimits(values) }
+  const body = {
+    variables: values.variables,
+    settings: readSettings(values),
+    ...readLimits(values),
+  }
   const path = `/services/${Number(id)}/settings`
   return finish(await authedApi(path, { method: "PUT", body }), values)
 }
@@ -115,6 +128,8 @@ export async function addService(
       node_id: values.node_id ? Number(values.node_id) : undefined,
       ...access,
       ...readLimits(values),
+      settings: readSettings(values),
+      accept_eula: values.accept_eula === "on",
     },
   })
   if (!result.ok) return failed(result.error, values)

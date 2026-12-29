@@ -182,13 +182,15 @@ export function Choice({
   label,
   hint,
   defaultChecked,
+  required,
 }: {
   type: "checkbox" | "radio"
   name: string
   value: string
   label: string
-  hint: string
+  hint: React.ReactNode
   defaultChecked?: boolean
+  required?: boolean
 }) {
   const values = useContext(FormValues)
 
@@ -198,6 +200,7 @@ export function Choice({
         type={type}
         name={name}
         value={value}
+        required={required}
         defaultChecked={values ? values[name] === value : defaultChecked}
         className="mt-0.5 size-4 accent-primary"
       />

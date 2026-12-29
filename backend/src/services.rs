@@ -107,13 +107,23 @@ struct Row {
 
 impl Row {
     fn spec(mut self) -> docker::Spec {
-        if let Some(domain) = &self.domain {
-            let env = templates::domain_env(&self.template, domain, self.public_port);
-            self.env.0.extend(env);
-        }
+        self.env.0.extend(templates::derived_env(
+            &self.template,
+            self.domain.as_deref(),
+            self.public_port,
+            self.memory_mb,
+        ));
+        let template = templates::find(&self.template);
+        let game = template.and_then(|template| template.game.as_ref());
         docker::Spec {
+            open: game.map_or_else(
+                || vec![format!("{}/tcp", self.port)],
+                |game| game.ports.iter().map(|&port| port.into()).collect(),
+            ),
+            is_game: game.is_some(),
+            entrypoint: templates::entrypoint(&self.template),
             command: templates::command(&self.template, &self.env),
-            data: templates::find(&self.template).and_then(|template| template.data),
+            data: template.and_then(|template| template.data),
             env: self
                 .env
                 .0
@@ -193,7 +203,9 @@ pub struct ServiceDetails {
     cpus: Option<f64>,
     /// The environment as NAME=value lines, if it's not up to the template.
     variables: Option<String>,
-    /// Databases don't speak HTTP, so they can't have a domain.
+    /// What was chosen for a game, by the names of its settings.
+    settings: Env,
+    /// Databases and games don't speak HTTP, so they can't have a domain.
     can_have_domain: bool,
 }
 
@@ -258,6 +270,12 @@ pub async fn show(
     let can_have_domain = can_have_domain(&row.template);
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
     let states = states(&state, row.node_id).await;
+    let settings = game(&row.template).map_or_else(Env::new, |game| {
+        let names = game.settings.iter().map(|setting| setting.name);
+        names
+            .filter_map(|name| Some((name.into(), row.env.get(name)?.clone())))
+            .collect()
+    });
     let variables = (row.template == "custom").then(|| write_variables(&row.env));
     let memory_mb = row.memory_mb;
     let cpus = row.cpu_millis.map(|millis| f64::from(millis) / 1000.0);
@@ -270,12 +288,17 @@ pub async fn show(
         memory_mb,
         cpus,
         variables,
+        settings,
         can_have_domain,
     }))
 }
 
+fn game(template: &str) -> Option<&'static templates::Game> {
+    templates::find(template)?.game.as_ref()
+}
+
 fn can_have_domain(template: &str) -> bool {
-    templates::find(template).is_none_or(|template| template.kind != "database")
+    templates::find(template).is_none_or(|template| template.kind == "app")
 }
 
 /// How to reach a service from outside.
@@ -297,11 +320,16 @@ impl Access {
         if self.public_port == Some(0) {
             return Err(ApiError::Invalid("Enter a public port from 1 to 65535."));
         }
+        if self.public_port.is_none() && game(template).is_some() {
+            return Err(ApiError::Invalid(
+                "Choose a public port, so that players can join.",
+            ));
+        }
         let domain = read_domain(&self.domain)?;
         if domain.is_some() {
             if !can_have_domain(template) {
                 return Err(ApiError::Invalid(
-                    "Databases can't have a domain. Use a public port instead.",
+                    "Only web apps can have a domain. Use a public port instead.",
                 ));
             }
             let docker = state.nodes.docker(node).await?;
@@ -411,6 +439,11 @@ pub struct NewService {
     /// One NAME=value per line.
     #[serde(default)]
     variables: String,
+    /// What to choose for a game.
+    #[serde(default)]
+    settings: Env,
+    #[serde(default)]
+    accept_eula: bool,
 }
 
 impl NewService {
@@ -431,7 +464,13 @@ impl NewService {
         if self.template != "custom" {
             let template = templates::find(&self.template)
                 .ok_or(ApiError::Invalid("This template doesn't exist."))?;
-            let env = templates::new_env(template.id)?;
+            let mut env = templates::new_env(template.id)?;
+            if let Some(game) = &template.game {
+                if game.eula.is_some() && !self.accept_eula {
+                    return Err(ApiError::Invalid("Accept the license agreement first."));
+                }
+                env.extend(templates::read_settings(game, &self.settings)?);
+            }
             return Ok((template.image.into(), template.port, env));
         }
         if !(1..=255).contains(&self.image.len())
@@ -567,6 +606,9 @@ pub struct Settings {
     limits: Limits,
     /// Replaces all variables, for services that let you choose them.
     variables: Option<String>,
+    /// What to choose for a game.
+    #[serde(default)]
+    settings: Env,
 }
 
 /// Changes the limits and environment, which replaces the container.
@@ -577,10 +619,13 @@ pub async fn set_settings(
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     let (memory_mb, cpu_millis) = new.limits.check()?;
-    let env = match &new.variables {
+    let mut env = match &new.variables {
         Some(text) if row.template == "custom" => read_variables(text)?,
         _ => row.env.0.clone(),
     };
+    if let Some(game) = game(&row.template) {
+        env.extend(templates::read_settings(game, &new.settings)?);
+    }
     if (memory_mb, cpu_millis, &env) == (row.memory_mb, row.cpu_millis, &row.env.0) {
         return Ok(StatusCode::NO_CONTENT);
     }

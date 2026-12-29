@@ -1,4 +1,5 @@
-import { Field, TextField } from "@/components/action-form"
+import { Choice, Field, SelectField, TextField } from "@/components/action-form"
+import type { Game } from "@/lib/api"
 
 /** How much of its node a service may use. */
 export function LimitFields({
@@ -42,6 +43,68 @@ export function VariablesField({ defaultValue }: { defaultValue?: string }) {
       placeholder="NAME=value"
       defaultValue={defaultValue}
       hint="Optional, one per line"
+    />
+  )
+}
+
+/** What there is to choose about a game. */
+export function GameFields({
+  settings,
+  values,
+}: {
+  settings: Game["settings"]
+  values?: Record<string, string>
+}) {
+  return settings.map(({ name, label, kind, hint, ...setting }) => {
+    const props = {
+      label,
+      name: `setting.${name}`,
+      defaultValue: values?.[name] ?? setting.default,
+      hint: hint ?? undefined,
+    }
+    if (typeof kind === "object") {
+      return (
+        <SelectField key={name} {...props}>
+          {kind.choice.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </SelectField>
+      )
+    }
+    return (
+      <Field
+        key={name}
+        {...props}
+        required
+        autoComplete="off"
+        {...(kind === "number"
+          ? { type: "number", min: 1, max: 1000 }
+          : { maxLength: 60 })}
+      />
+    )
+  })
+}
+
+export function EulaField({ url }: { url: string }) {
+  return (
+    <Choice
+      type="checkbox"
+      name="accept_eula"
+      value="on"
+      required
+      label="I accept the license agreement"
+      hint={
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="underline underline-offset-4"
+        >
+          {url.replace("https://", "")}
+        </a>
+      }
     />
   )
 }

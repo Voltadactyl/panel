@@ -30,6 +30,8 @@ export type ServiceDetails = Service & {
   cpus: number | null
   /** The environment as NAME=value lines, if you can choose it. */
   variables: string | null
+  /** What was chosen for a game. */
+  settings: Record<string, string>
   can_have_domain: boolean
   connection: { label: string; value: string; secret: boolean }[]
 }
@@ -38,9 +40,23 @@ export type Template = {
   id: string
   name: string
   description: string
-  kind: "database" | "app"
+  kind: "database" | "app" | "game"
   image: string
   port: number
+} & Partial<Game>
+
+/** What only templates for games have. */
+export type Game = {
+  memory_mb: number
+  eula: string | null
+  settings: {
+    name: string
+    label: string
+    kind: "text" | "number" | { choice: [value: string, label: string][] }
+    default: string
+    hint: string | null
+  }[]
+  console: string | null
 }
 
 export type Node = {

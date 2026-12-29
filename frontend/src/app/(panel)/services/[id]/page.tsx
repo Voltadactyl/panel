@@ -18,10 +18,14 @@ import { Copyable } from "@/components/copyable"
 import { LoadError } from "@/components/load-error"
 import { Logs } from "@/components/logs"
 import { RemoveButton } from "@/components/remove-button"
-import { LimitFields, VariablesField } from "@/components/settings-fields"
+import {
+  GameFields,
+  LimitFields,
+  VariablesField,
+} from "@/components/settings-fields"
 import { ServiceStatus } from "@/components/service-status"
 import { Terminal } from "@/components/terminal"
-import type { Allocation, ServiceDetails } from "@/lib/api"
+import type { Allocation, Template, ServiceDetails } from "@/lib/api"
 import { stripAnsi } from "@/lib/format"
 import { authedApi, serverName } from "@/lib/session"
 
@@ -42,10 +46,11 @@ export default function ServicePage({ params }: Props) {
 async function Content({ params }: Props) {
   const id = Number((await params).id)
   if (!Number.isSafeInteger(id)) notFound()
-  const [result, logs, allocations] = await Promise.all([
+  const [result, logs, allocations, templates] = await Promise.all([
     authedApi<ServiceDetails>(`/services/${id}`),
     authedApi<{ text: string }>(`/services/${id}/logs`),
     authedApi<Allocation[]>("/allocations"),
+    authedApi<Template[]>("/templates"),
   ])
   if (!result.ok) {
     if (result.status === 404) notFound()
@@ -53,6 +58,10 @@ async function Content({ params }: Props) {
   }
   const service = result.data
   const { name, status } = service
+  const template = templates.ok
+    ? templates.data.find(({ id }) => id === service.template)
+    : undefined
+  const isGame = template?.kind === "game"
 
   return (
     <>
@@ -123,7 +132,12 @@ async function Content({ params }: Props) {
         <section>
           <h2 className="mb-4 text-xl font-bold">Terminal</h2>
           {status === "running" ? (
-            <Terminal id={id} name={name} />
+            <>
+              {template?.console && (
+                <p className="mb-4 text-muted-foreground">{template.console}</p>
+              )}
+              <Terminal id={id} name={name} />
+            </>
           ) : (
             <p className="text-muted-foreground">
               Opens once the service is running.
@@ -134,7 +148,9 @@ async function Content({ params }: Props) {
         <section>
           <h2 className="text-xl font-bold">Connection</h2>
           <p className="mt-1 mb-3 text-muted-foreground">
-            For other services on the same node.
+            {isGame
+              ? "Where players join."
+              : "For other services on the same node."}
           </p>
           <dl className="border-t">
             {service.connection.map((detail) => (
@@ -142,7 +158,7 @@ async function Content({ params }: Props) {
             ))}
             {service.public_port && (
               <Copyable
-                label="Public address"
+                label={isGame ? "Server address" : "Public address"}
                 value={`${service.node_host ?? (await serverName())}:${service.public_port}`}
                 secret={false}
               />
@@ -153,7 +169,7 @@ async function Content({ params }: Props) {
         <section>
           <h2 className="text-xl font-bold">Access</h2>
           <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
-            {service.can_have_domain
+            {service.can_have_domain || isGame
               ? "How people reach this service. Saving restarts it."
               : "How to reach this database from outside the server. Saving restarts it."}
           </p>
@@ -165,6 +181,7 @@ async function Content({ params }: Props) {
           >
             <AccessFields
               withDomain={service.can_have_domain}
+              isGame={isGame}
               domain={service.domain}
               publicPort={service.public_port}
               node={service.node_id}
@@ -188,6 +205,12 @@ async function Content({ params }: Props) {
           >
             {service.variables !== null && (
               <VariablesField defaultValue={service.variables} />
+            )}
+            {template?.settings && (
+              <GameFields
+                settings={template.settings}
+                values={service.settings}
+              />
             )}
             <LimitFields memory={service.memory_mb} cpus={service.cpus} />
           </ActionForm>

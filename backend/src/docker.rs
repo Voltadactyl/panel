@@ -30,10 +30,15 @@ pub struct Spec {
     pub name: String,
     pub image: String,
     pub port: i32,
+    /// The ports in the container that get the public port, such as 80/tcp.
+    pub open: Vec<String>,
     pub public_port: Option<i32>,
     pub domain: Option<String>,
     pub env: Vec<String>,
+    pub entrypoint: Option<Vec<String>>,
     pub command: Option<Vec<String>>,
+    /// Game servers read commands from a terminal and take a while to save.
+    pub is_game: bool,
     pub data: Option<&'static str>,
     pub limits: Limits,
 }
@@ -212,13 +217,16 @@ async fn create(
     if let Some(domain) = &spec.domain {
         labels.extend(proxy_labels(&spec.container, domain, spec.port));
     }
-    let port = format!("{}/tcp", spec.port);
     let memory = spec.limits.memory_mb.map(|mb| i64::from(mb) * 1024 * 1024);
     let body = ContainerCreateBody {
         image: Some(image),
         env: Some(spec.env),
         cmd: spec.command,
-        exposed_ports: Some(vec![port.clone()]),
+        entrypoint: spec.entrypoint,
+        exposed_ports: Some(spec.open.clone()),
+        tty: Some(spec.is_game),
+        open_stdin: Some(spec.is_game),
+        stop_timeout: spec.is_game.then_some(60),
         labels: Some(labels),
         host_config: Some(HostConfig {
             network_mode: Some(NETWORK.into()),
@@ -231,7 +239,10 @@ async fn create(
                     host_ip: None,
                     host_port: Some(public.to_string()),
                 };
-                HashMap::from([(port, Some(vec![binding]))])
+                spec.open
+                    .into_iter()
+                    .map(|port| (port, Some(vec![binding.clone()])))
+                    .collect()
             }),
             mounts: Some(
                 volumes
@@ -399,7 +410,26 @@ pub async fn logs(docker: &Docker, container: &str) -> Result<String, Error> {
             Err(error) => return Err(error),
         }
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(plain(&String::from_utf8_lossy(&bytes)))
+}
+
+/// Leaves out what programs send to color their output on a terminal.
+pub fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(char) = chars.next() {
+        match char {
+            '\x1b' => {
+                // A code in brackets goes on until a letter. Other codes are shorter.
+                if let Some('[') = chars.next() {
+                    chars.find(|char| ('@'..='~').contains(char));
+                }
+            }
+            '\r' => {}
+            _ => plain.push(char),
+        }
+    }
+    plain
 }
 
 /// Says what went wrong in a way an admin can act on.
@@ -417,7 +447,13 @@ pub fn explain(error: &Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::with_tag;
+    use super::{plain, with_tag};
+
+    #[test]
+    fn colors_are_left_out() {
+        assert_eq!(plain("\x1b[39;49m\x1b[31mBye!\r\n\x1b[mok"), "Bye!\nok");
+        assert_eq!(plain("a [b] c\x1b"), "a [b] c");
+    }
 
     #[test]
     fn images_without_a_tag_get_latest() {
