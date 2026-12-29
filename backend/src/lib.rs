@@ -3,6 +3,7 @@ mod allocations;
 mod auth;
 mod docker;
 mod error;
+mod github;
 mod mail;
 mod nodes;
 mod server;
@@ -59,6 +60,11 @@ pub async fn watch_nodes(state: AppState) {
     nodes::stay_connected(state).await;
 }
 
+/// Deploys new commits of services that are built from GitHub. Runs until the panel stops.
+pub async fn watch_github(state: AppState) {
+    services::deploy_new_commits(state).await;
+}
+
 pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/health", get(health))
@@ -93,6 +99,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/services/{id}/access", put(services::set_access))
         .route("/api/services/{id}/settings", put(services::set_settings))
+        .route("/api/services/{id}/source", put(services::set_source))
+        .route("/api/services/{id}/deploy", post(services::deploy))
         .route("/api/services/{id}/start", post(services::start))
         .route("/api/services/{id}/stop", post(services::stop))
         .route("/api/services/{id}/restart", post(services::restart))

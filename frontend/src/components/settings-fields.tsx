@@ -1,5 +1,5 @@
 import { Choice, Field, SelectField, TextField } from "@/components/action-form"
-import type { Game } from "@/lib/api"
+import type { Game, Source } from "@/lib/api"
 
 /** How much of its node a service may use. */
 export function LimitFields({
@@ -106,5 +106,63 @@ export function EulaField({ url }: { url: string }) {
         </a>
       }
     />
+  )
+}
+
+/** Which code to build. */
+export function SourceFields({ source }: { source?: Source }) {
+  return (
+    <>
+      <Field
+        label="GitHub repository"
+        name="repo"
+        required
+        maxLength={200}
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        placeholder="owner/name"
+        defaultValue={source?.repo}
+      />
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field
+          label="Branch"
+          name="branch"
+          maxLength={200}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder="The default branch"
+          defaultValue={source?.branch}
+        />
+        <Field
+          label="Dockerfile"
+          name="dockerfile"
+          maxLength={200}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          defaultValue={source?.dockerfile ?? "Dockerfile"}
+          hint="Where it is in the repository"
+        />
+      </div>
+      <Field
+        label="Access token"
+        name="token_password"
+        type="password"
+        maxLength={500}
+        autoComplete="off"
+        placeholder={source?.has_token ? "Saved" : undefined}
+        hint="Only for private repositories. Make a fine-grained token on GitHub that can read this repository's contents."
+      />
+      <Choice
+        type="checkbox"
+        name="auto_deploy"
+        value="on"
+        defaultChecked={source?.auto_deploy ?? true}
+        label="Deploy every push"
+        hint="The panel looks for new commits every minute."
+      />
+    </>
   )
 }

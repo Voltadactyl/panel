@@ -1,4 +1,5 @@
 export type ServiceStatus =
+  | "building"
   | "running"
   | "starting"
   | "stopping"
@@ -30,10 +31,27 @@ export type ServiceDetails = Service & {
   cpus: number | null
   /** The environment as NAME=value lines, if you can choose it. */
   variables: string | null
+  source: Source | null
+  /** Why the panel can't look for new commits. */
+  check_error: string | null
   /** What was chosen for a game. */
   settings: Record<string, string>
   can_have_domain: boolean
   connection: { label: string; value: string; secret: boolean }[]
+}
+
+/** The repository a service is built from, and how its last deploy went. */
+export type Source = {
+  repo: string
+  branch: string
+  dockerfile: string
+  has_token: boolean
+  auto_deploy: boolean
+  commit: string | null
+  message: string | null
+  deployed_at: number | null
+  error: string | null
+  log: string
 }
 
 export type Template = {

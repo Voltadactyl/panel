@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils"
 
 const STATUSES: Record<Status, { label: string; dot: string }> = {
   running: { label: "Running", dot: "bg-[#2f7d4f] dark:bg-[#6cc08b]" },
+  building: { label: "Building…", dot: "bg-primary animate-pulse" },
   starting: { label: "Starting…", dot: "bg-primary animate-pulse" },
   stopping: { label: "Stopping…", dot: "bg-primary animate-pulse" },
   removing: { label: "Removing…", dot: "bg-primary animate-pulse" },

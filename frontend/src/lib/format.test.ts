@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 
-import { formatBytes, formatDate, formatUptime, stripAnsi } from "./format"
+import { formatBytes, formatDate, formatUptime } from "./format"
 
 test("formats bytes", () => {
   expect(formatBytes(0)).toBe("0 B")
@@ -16,8 +16,4 @@ test("formats uptime", () => {
 
 test("formats dates", () => {
   expect(formatDate(0)).toBe("Jan 1, 1970")
-})
-
-test("removes color codes from logs", () => {
-  expect(stripAnsi("\x1b[32mready\x1b[0m on 80")).toBe("ready on 80")
 })

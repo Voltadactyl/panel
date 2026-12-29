@@ -577,6 +577,121 @@ async fn nodes_that_do_not_work_are_not_added(db: PgPool) {
     assert_eq!(admin.get("/api/nodes").await.1.as_array().unwrap().len(), 1);
 }
 
+/// Commits files to the repository that `.cargo/config.toml` uses in place of one on GitHub.
+fn push(repo: &str, files: &[(&str, &str)]) {
+    let folder = std::path::Path::new("/tmp/voltadactyl-test").join(repo);
+    std::fs::create_dir_all(&folder).unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .current_dir(&folder)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    for (name, text) in files {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+    git(&["add", "."]);
+    git(&[
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "--message=Update the app",
+    ]);
+}
+
+/// Waits until a deploy is over.
+async fn deployed(client: &Client, uri: &str) -> Value {
+    for _ in 0..300 {
+        let (_, service) = client.get(uri).await;
+        if service["status"] != "building" {
+            return service;
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+    panic!("the build takes too long");
+}
+
+#[sqlx::test]
+async fn services_are_built_from_a_repository(db: PgPool) {
+    let repo = format!("app-{}", std::process::id());
+    let dockerfile = "FROM valkey/valkey:9-alpine\n\
+        COPY . /code\n\
+        RUN --mount=type=cache,target=/cache cat /code/version && ls /code\n\
+        CMD echo \"$(cat /code/version) on $PORT with $COLOR\"; exec sleep 1000\n";
+    push(
+        &repo,
+        &[
+            ("Dockerfile", dockerfile),
+            ("version", "one"),
+            ("secret", "x"),
+            (".dockerignore", "secret"),
+        ],
+    );
+
+    let admin = Client::admin(db).await;
+    let new = |repo: &str, branch: &str| {
+        json!({ "name": "app", "template": "github", "port": 3000, "variables": "COLOR=blue",
+                "source": { "repo": format!("voltadactyl-test/{repo}"), "branch": branch,
+                            "auto_deploy": true } })
+    };
+    for bad in [new("missing", ""), new(&repo, "missing"), new("a b", "")] {
+        let (status, _) = admin.post("/api/services", bad).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (status, body) = admin.post("/api/services", new(&repo, "")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let uri = format!("/api/services/{}", body["id"]);
+    let service = deployed(&admin, &uri).await;
+    assert_eq!(service["status"], "running", "{service}");
+    assert_eq!(service["source"]["branch"], "main");
+    assert_eq!(service["source"]["message"], "Update the app");
+    let log = service["source"]["log"].as_str().unwrap();
+    assert!(log.contains("version") && !log.contains("secret"), "{log}");
+    let logs = async || {
+        sleep(Duration::from_millis(500)).await;
+        admin.get(&format!("{uri}/logs")).await.1["text"].to_string()
+    };
+    assert!(logs().await.contains("one on 3000 with blue"));
+
+    push(&repo, &[("version", "two")]);
+    let deploy = format!("{uri}/deploy");
+    assert_eq!(admin.post(&deploy, json!({})).await.0, StatusCode::ACCEPTED);
+    let updated = deployed(&admin, &uri).await;
+    assert_ne!(updated["source"]["commit"], service["source"]["commit"]);
+    assert!(logs().await.contains("two on 3000 with blue"));
+
+    // A version that stops right away is replaced by the one from before.
+    let crash = "FROM valkey/valkey:9-alpine\nCMD echo no luck; exit 1\n";
+    push(&repo, &[("Dockerfile", crash)]);
+    admin.post(&deploy, json!({})).await;
+    let failed = deployed(&admin, &uri).await;
+    let error = failed["source"]["error"].as_str().unwrap();
+    assert!(
+        error.contains("stopped right after") && error.contains("no luck"),
+        "{error}"
+    );
+    assert_eq!(failed["status"], "running");
+    assert!(logs().await.contains("two on 3000"));
+
+    // One that can't be built never replaces it.
+    push(
+        &repo,
+        &[("Dockerfile", "FROM valkey/valkey:9-alpine\nRUN false\n")],
+    );
+    admin.post(&deploy, json!({})).await;
+    let failed = deployed(&admin, &uri).await;
+    assert_eq!(failed["status"], "running");
+    assert_ne!(failed["source"]["error"], Value::Null);
+    assert_eq!(failed["source"]["commit"], updated["source"]["commit"]);
+    assert!(logs().await.contains("two on 3000"));
+
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
+}
+
 /// Waits until a service has this status.
 async fn wait_for(admin: &Client, uri: &str, status: &str) -> Value {
     for _ in 0..300 {

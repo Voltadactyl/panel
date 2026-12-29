@@ -10,6 +10,7 @@ import {
   EulaField,
   GameFields,
   LimitFields,
+  SourceFields,
   VariablesField,
 } from "@/components/settings-fields"
 import { LoadError } from "@/components/load-error"
@@ -39,7 +40,8 @@ async function Content({ params }: Props) {
   if (!nodes.ok) return <LoadError message={nodes.error} />
   if (!allocations.ok) return <LoadError message={allocations.error} />
   const template = templates.data.find((template) => template.id === id)
-  if (!template && id !== "custom") notFound()
+  const isGitHub = id === "github"
+  if (!template && !isGitHub && id !== "custom") notFound()
 
   return (
     <div className="max-w-md">
@@ -50,14 +52,18 @@ async function Content({ params }: Props) {
         Back to services
       </Link>
       <h1 className="wordmark mt-4 mb-3 text-4xl">
-        Add {template?.name ?? "a Docker image"}
+        {isGitHub
+          ? "Deploy from GitHub"
+          : `Add ${template?.name ?? "a Docker image"}`}
       </h1>
       <p className="mb-8 text-muted-foreground">
         {template
           ? template.kind === "database"
             ? `Runs ${template.image}. The panel makes the passwords for you.`
             : `Runs ${template.image}.`
-          : "The panel downloads the image and keeps it running."}
+          : isGitHub
+            ? "The panel builds the repository's Dockerfile and keeps it running."
+            : "The panel downloads the image and keeps it running."}
       </p>
       <ActionForm
         action={addService.bind(null, id)}
@@ -73,7 +79,8 @@ async function Content({ params }: Props) {
           defaultValue={template?.id}
           hint="Other services on the same node use this name to connect. Lowercase letters, numbers and hyphens."
         />
-        {!template && <CustomFields />}
+        {isGitHub && <SourceFields />}
+        {!template && <CustomFields withImage={!isGitHub} />}
         <AccessFields
           withDomain={!template || template.kind === "app"}
           isGame={template?.kind === "game"}
@@ -88,18 +95,20 @@ async function Content({ params }: Props) {
   )
 }
 
-function CustomFields() {
+function CustomFields({ withImage }: { withImage: boolean }) {
   return (
     <>
-      <Field
-        label="Docker image"
-        name="image"
-        required
-        maxLength={255}
-        autoComplete="off"
-        autoCapitalize="none"
-        placeholder="nginx:latest"
-      />
+      {withImage && (
+        <Field
+          label="Docker image"
+          name="image"
+          required
+          maxLength={255}
+          autoComplete="off"
+          autoCapitalize="none"
+          placeholder="nginx:latest"
+        />
+      )}
       <Field
         label="Port the app listens on"
         name="port"

@@ -7,6 +7,8 @@ import {
   restartService,
   saveAccess,
   saveSettings,
+  saveSource,
+  deployService,
   startService,
   stopService,
 } from "@/app/actions"
@@ -20,13 +22,14 @@ import { Logs } from "@/components/logs"
 import { RemoveButton } from "@/components/remove-button"
 import {
   GameFields,
+  SourceFields,
   LimitFields,
   VariablesField,
 } from "@/components/settings-fields"
 import { ServiceStatus } from "@/components/service-status"
 import { Terminal } from "@/components/terminal"
-import type { Allocation, Template, ServiceDetails } from "@/lib/api"
-import { stripAnsi } from "@/lib/format"
+import type { Allocation, Source, Template, ServiceDetails } from "@/lib/api"
+import { formatDate } from "@/lib/format"
 import { authedApi, serverName } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Service" }
@@ -145,6 +148,17 @@ async function Content({ params }: Props) {
           )}
         </section>
 
+        {service.source && (
+          <Deployment
+            id={id}
+            source={service.source}
+            // The page already shows it above if there's no version running.
+            error={service.error ? null : service.source.error}
+            building={status === "building"}
+            checkError={service.check_error}
+          />
+        )}
+
         <section>
           <h2 className="text-xl font-bold">Connection</h2>
           <p className="mt-1 mb-3 text-muted-foreground">
@@ -221,12 +235,105 @@ async function Content({ params }: Props) {
           {!logs.ok ? (
             <LoadError message={logs.error} />
           ) : logs.data.text ? (
-            <Logs text={stripAnsi(logs.data.text)} />
+            <Logs text={logs.data.text} />
           ) : (
             <p className="text-muted-foreground">Nothing logged yet.</p>
           )}
         </section>
       </div>
     </>
+  )
+}
+
+function Deployment({
+  id,
+  source,
+  error,
+  building,
+  checkError,
+}: {
+  id: number
+  source: Source
+  error: string | null
+  building: boolean
+  checkError: string | null
+}) {
+  const url = `https://github.com/${source.repo}`
+
+  return (
+    <section>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold">Deployment</h2>
+          <p className="mt-1 break-words text-muted-foreground">
+            {source.commit ? (
+              <>
+                Version{" "}
+                <a
+                  href={`${url}/commit/${source.commit}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-foreground underline underline-offset-4"
+                >
+                  {source.commit.slice(0, 7)}
+                </a>{" "}
+                {source.message}
+                {source.deployed_at && (
+                  <>, deployed {formatDate(source.deployed_at)}</>
+                )}
+              </>
+            ) : (
+              "Nothing is deployed yet."
+            )}
+          </p>
+        </div>
+        {!building && (
+          <ActionButton
+            action={deployService.bind(null, id)}
+            label="Deploy now"
+          />
+        )}
+      </div>
+      {error && (
+        <p
+          role="alert"
+          className="mt-5 border-l-4 border-destructive bg-muted p-4 break-words"
+        >
+          <span className="font-semibold">The last deploy failed.</span> {error}
+        </p>
+      )}
+      {checkError && (
+        <p className="mt-5 border-l-4 border-destructive bg-muted p-4 break-words">
+          <span className="font-semibold">
+            The panel can&apos;t look for new commits.
+          </span>{" "}
+          {checkError}
+        </p>
+      )}
+      {source.log && (
+        <details
+          // Starts over when a build begins or ends, so that it opens and closes by itself.
+          key={String(building)}
+          open={building || !!source.error}
+          className="mt-5"
+        >
+          <summary className="cursor-pointer font-medium">Build log</summary>
+          <Logs text={source.log} label="Build log" />
+        </details>
+      )}
+      <details className="mt-5">
+        <summary className="cursor-pointer font-medium">
+          Change repository or branch
+        </summary>
+        <ActionForm
+          action={saveSource.bind(null, id)}
+          submitLabel="Save and deploy"
+          savedMessage="Saved"
+          className="mt-5 max-w-md"
+        >
+          <SourceFields source={source} />
+        </ActionForm>
+      </details>
+    </section>
   )
 }

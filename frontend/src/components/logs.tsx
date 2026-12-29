@@ -3,7 +3,13 @@
 import { useLayoutEffect, useRef } from "react"
 
 /** A service's latest output. Stays at the bottom unless you scroll up. */
-export function Logs({ text }: { text: string }) {
+export function Logs({
+  text,
+  label = "Logs",
+}: {
+  text: string
+  label?: string
+}) {
   const box = useRef<HTMLPreElement>(null)
   const following = useRef(true)
 
@@ -17,7 +23,7 @@ export function Logs({ text }: { text: string }) {
     <pre
       ref={box}
       tabIndex={0}
-      aria-label="Logs"
+      aria-label={label}
       onScroll={({
         currentTarget: { scrollHeight, scrollTop, clientHeight },
       }) => {

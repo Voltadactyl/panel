@@ -15,14 +15,15 @@ use bollard::{
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use sqlx::types::Json as Jsonb;
-use tokio::time::timeout;
+use sqlx::{PgConnection, Row as _, types::Json as Jsonb};
+use tokio::{sync::Mutex as AsyncMutex, time::timeout};
 
 use crate::{
     AppState,
     auth::random_hex,
     docker,
     error::ApiError,
+    github::{NewRepo, Repo, SOURCE, Source},
     templates::{self, Detail, Env},
 };
 
@@ -36,11 +37,44 @@ enum Work {
 #[derive(Default)]
 pub struct Runtime {
     work: Mutex<HashMap<i64, Work>>,
+    /// The output of builds that are still running.
+    builds: Mutex<HashMap<i64, String>>,
+    /// Builds take turns, because they can use everything a server has.
+    build_turn: AsyncMutex<()>,
+    /// Why the panel couldn't look for new commits.
+    check_errors: Mutex<HashMap<i64, String>>,
 }
+
+/// The most of a build's output to keep, in bytes.
+const MOST_LOG: usize = 200_000;
 
 impl Runtime {
     fn work(&self) -> MutexGuard<'_, HashMap<i64, Work>> {
         self.work.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn builds(&self) -> MutexGuard<'_, HashMap<i64, String>> {
+        self.builds
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn check_errors(&self) -> MutexGuard<'_, HashMap<i64, String>> {
+        self.check_errors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn report(&self, id: i64, text: &str) {
+        let mut builds = self.builds();
+        let log = builds.entry(id).or_default();
+        log.push_str(text);
+        if log.len() > MOST_LOG {
+            // Drops the oldest half, up to the end of a line.
+            let half = log.ceil_char_boundary(log.len() / 2);
+            let start = log[half..].find('\n').map_or(half, |end| half + end + 1);
+            log.drain(..start);
+        }
     }
 
     /// Claims a service, so that only one thing happens to it at a time.
@@ -84,6 +118,7 @@ const COLUMNS: &str = "id, name, template, image, port, public_port, domain, env
                        memory_mb, cpu_millis, node_id,
                        (SELECT name FROM nodes WHERE nodes.id = node_id) AS node_name,
                        (SELECT host FROM nodes WHERE nodes.id = node_id) AS node_host,
+                       (SELECT image FROM sources WHERE service_id = services.id) AS built_image,
                        extract(epoch FROM created_at)::bigint AS created_at";
 
 #[derive(sqlx::FromRow)]
@@ -102,6 +137,8 @@ struct Row {
     node_id: i64,
     node_name: String,
     node_host: Option<String>,
+    /// The image the panel made, for services that are built from code.
+    built_image: Option<String>,
     created_at: i64,
 }
 
@@ -113,6 +150,11 @@ impl Row {
             self.public_port,
             self.memory_mb,
         ));
+        // Many apps look here for the port to listen on.
+        if self.template == GITHUB {
+            let port = self.port.to_string();
+            self.env.0.entry("PORT".into()).or_insert(port);
+        }
         let template = templates::find(&self.template);
         let game = template.and_then(|template| template.game.as_ref());
         docker::Spec {
@@ -132,7 +174,8 @@ impl Row {
                 .collect(),
             container: self.container,
             name: self.name,
-            image: self.image,
+            is_built: self.built_image.is_some(),
+            image: self.built_image.unwrap_or(self.image),
             port: self.port,
             public_port: self.public_port,
             domain: self.domain,
@@ -185,7 +228,7 @@ pub struct Service {
     node: Option<String>,
     /// Unix timestamp in seconds.
     created_at: i64,
-    /// starting, stopping, removing, running, crashing, stopped, failed or unknown.
+    /// building, starting, stopping, removing, running, crashing, stopped, failed or unknown.
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -205,6 +248,10 @@ pub struct ServiceDetails {
     variables: Option<String>,
     /// What was chosen for a game, by the names of its settings.
     settings: Env,
+    /// The repository it's built from, if any.
+    source: Option<Source>,
+    /// Why the panel can't look for new commits.
+    check_error: Option<String>,
     /// Databases and games don't speak HTTP, so they can't have a domain.
     can_have_domain: bool,
 }
@@ -267,6 +314,16 @@ pub async fn show(
     Path(id): Path<i64>,
 ) -> Result<Json<ServiceDetails>, ApiError> {
     let row = find(&state, id).await?;
+    let query = format!("SELECT {SOURCE} FROM sources WHERE service_id = $1");
+    let mut source: Option<Source> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+    if let (Some(source), Some(log)) = (&mut source, state.runtime.builds().get(&id)) {
+        source.log.clone_from(log);
+        source.error = None;
+    }
+    let check_error = state.runtime.check_errors().get(&id).cloned();
     let can_have_domain = can_have_domain(&row.template);
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
     let states = states(&state, row.node_id).await;
@@ -276,7 +333,7 @@ pub async fn show(
             .filter_map(|name| Some((name.into(), row.env.get(name)?.clone())))
             .collect()
     });
-    let variables = (row.template == "custom").then(|| write_variables(&row.env));
+    let variables = is_custom(&row.template).then(|| write_variables(&row.env));
     let memory_mb = row.memory_mb;
     let cpus = row.cpu_millis.map(|millis| f64::from(millis) / 1000.0);
     let (node_id, node_host) = (row.node_id, row.node_host.clone());
@@ -289,8 +346,18 @@ pub async fn show(
         cpus,
         variables,
         settings,
+        source,
+        check_error,
         can_have_domain,
     }))
+}
+
+/// The template of services that are built from a repository.
+const GITHUB: &str = "github";
+
+/// Whether an admin chooses the variables, instead of a template.
+fn is_custom(template: &str) -> bool {
+    matches!(template, "custom" | GITHUB)
 }
 
 fn game(template: &str) -> Option<&'static templates::Game> {
@@ -444,6 +511,9 @@ pub struct NewService {
     settings: Env,
     #[serde(default)]
     accept_eula: bool,
+    /// What to build, for the template "github".
+    #[serde(default)]
+    source: NewRepo,
 }
 
 impl NewService {
@@ -461,7 +531,7 @@ impl NewService {
                 "Use 1 to 40 lowercase letters, numbers or hyphens for the name. It can't start or end with a hyphen.",
             ));
         }
-        if self.template != "custom" {
+        if !is_custom(&self.template) {
             let template = templates::find(&self.template)
                 .ok_or(ApiError::Invalid("This template doesn't exist."))?;
             let mut env = templates::new_env(template.id)?;
@@ -473,9 +543,7 @@ impl NewService {
             }
             return Ok((template.image.into(), template.port, env));
         }
-        if !(1..=255).contains(&self.image.len())
-            || !self.image.bytes().all(|b| b.is_ascii_graphic())
-        {
+        if self.template == "custom" && !is_image(&self.image) {
             return Err(ApiError::Invalid(
                 "Enter an image such as nginx:latest, without spaces.",
             ));
@@ -489,6 +557,10 @@ impl NewService {
             read_variables(&self.variables)?,
         ))
     }
+}
+
+fn is_image(text: &str) -> bool {
+    (1..=255).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn write_variables(env: &Env) -> String {
@@ -529,12 +601,19 @@ pub async fn create(
     let node = new.node_id.unwrap_or(state.nodes.local);
     let (public_port, domain) = new.access.check(&state, &new.template, node).await?;
     state.nodes.docker(node).await?;
+    let source = if new.template == GITHUB {
+        Some(new.source.check(String::new()).await?)
+    } else {
+        None
+    };
+    let image = source.as_ref().map_or(image, |source| source.repo.clone());
     let container = format!("voltadactyl-{}-{}", new.name, random_hex(4)?);
     let query = format!(
         "INSERT INTO services (name, template, image, port, public_port, domain, env, container, node_id,
                                memory_mb, cpu_millis)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING {COLUMNS}"
     );
+    let mut transaction = state.db.begin().await?;
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(new.name)
         .bind(new.template)
@@ -547,16 +626,239 @@ pub async fn create(
         .bind(node)
         .bind(memory_mb)
         .bind(cpu_millis)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(taken)?;
     let id = row.id;
+    if let Some(source) = source {
+        save_source(&mut transaction, id, source).await?;
+    }
+    transaction.commit().await?;
     start_in_background(&state, row)?;
     Ok((StatusCode::CREATED, Json(Created { id })))
 }
 
+async fn save_source(db: &mut PgConnection, id: i64, source: Repo) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO sources (service_id, repo, branch, dockerfile, token, auto_deploy)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (service_id) DO UPDATE
+         SET repo = $2, branch = $3, dockerfile = $4, token = $5, auto_deploy = $6",
+    )
+    .bind(id)
+    .bind(source.repo)
+    .bind(source.branch)
+    .bind(source.dockerfile)
+    .bind(source.token)
+    .bind(source.auto_deploy)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn find_source(state: &AppState, id: i64) -> Result<Repo, ApiError> {
+    sqlx::query_as(
+        "SELECT repo, branch, dockerfile, token, auto_deploy FROM sources WHERE service_id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(ApiError::NotFound(
+        "This service isn't built from a repository.",
+    ))
+}
+
+/// Builds the newest version of the code and runs it.
+pub async fn deploy(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let row = find(&state, id).await?;
+    find_source(&state, id).await?;
+    state.nodes.docker(row.node_id).await?;
+    deploy_in_background(&state, id)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Changes which code to use, and deploys it.
+pub async fn set_source(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(new): Json<NewRepo>,
+) -> Result<StatusCode, ApiError> {
+    let row = find(&state, id).await?;
+    let saved = find_source(&state, id).await?;
+    let source = new.check(saved.token).await?;
+    state.nodes.docker(row.node_id).await?;
+    let claim = state.runtime.claim(id, "building")?;
+    let mut transaction = state.db.begin().await?;
+    sqlx::query("UPDATE services SET image = $2 WHERE id = $1")
+        .bind(id)
+        .bind(&source.repo)
+        .execute(&mut *transaction)
+        .await?;
+    save_source(&mut transaction, id, source).await?;
+    transaction.commit().await?;
+    tokio::spawn(run_deploy(state, id, claim));
+    Ok(StatusCode::ACCEPTED)
+}
+
+fn deploy_in_background(state: &AppState, id: i64) -> Result<(), ApiError> {
+    let claim = state.runtime.claim(id, "building")?;
+    tokio::spawn(run_deploy(state.clone(), id, claim));
+    Ok(())
+}
+
+/// Deploys a service and saves how that went.
+async fn run_deploy(state: AppState, id: i64, claim: Claim) {
+    let runtime = state.runtime.clone();
+    runtime.builds().insert(id, String::new());
+    let turn = runtime.build_turn.lock().await;
+    let mut seen = None;
+    let result = build_and_run(&state, id, &mut seen).await;
+    drop(turn);
+
+    let log = runtime.builds().get(&id).cloned().unwrap_or_default();
+    let error = result.as_ref().err();
+    let saved = sqlx::query(
+        "UPDATE sources SET seen = coalesce($2, seen), error = $3, log = $4 WHERE service_id = $1
+         RETURNING image",
+    )
+    .bind(id)
+    .bind(seen)
+    .bind(error)
+    .bind(log)
+    .fetch_optional(&state.db)
+    .await;
+    runtime.builds().remove(&id);
+    let has_image = match saved {
+        Ok(row) => row.is_some_and(|row| row.get::<Option<String>, _>("image").is_some()),
+        Err(error) => {
+            tracing::error!(%error, id, "couldn't save a deploy");
+            true
+        }
+    };
+    if let Err(message) = result {
+        tracing::warn!(message, id, "a deploy failed");
+        // Otherwise the version from before is still there.
+        if !has_image {
+            claim.fail(message);
+        }
+    }
+}
+
+async fn build_and_run(state: &AppState, id: i64, seen: &mut Option<String>) -> Result<(), String> {
+    let internal = |error: ApiError| {
+        tracing::error!(?error, id, "couldn't deploy");
+        "Something went wrong in the panel. Check its logs.".to_owned()
+    };
+    let mut row = find(state, id).await.map_err(internal)?;
+    let source = find_source(state, id).await.map_err(internal)?;
+    let docker = state
+        .nodes
+        .docker(row.node_id)
+        .await
+        .map_err(|_| "The panel can't reach this node.")?;
+    let report = |text: &str| state.runtime.report(id, text);
+
+    report(&format!(
+        "> Downloading {} ({})\n",
+        source.repo, source.branch
+    ));
+    let code = source.fetch().await?;
+    let (commit, message) = code.commit().await?;
+    *seen = Some(commit.clone());
+    report(&format!("{} {message}\n", &commit[..7]));
+
+    let tag = random_hex(4).map_err(internal)?;
+    let image = format!("{}:{tag}", row.container);
+    let files = code
+        .pack(&source.dockerfile)
+        .map_err(|error| error.to_string())?;
+    let build = docker::build(&docker, &image, &source.dockerfile, files, report);
+    timeout(Duration::from_secs(60 * 60), build)
+        .await
+        .map_err(|_| "The build took more than an hour, so it was stopped.")?
+        .map_err(|error| docker::explain(&error))?;
+
+    report("> Starting the new version\n");
+    let old_image = row.built_image.replace(image.clone());
+    if let Err(error) = docker::deploy(&docker, row.spec()).await {
+        docker::remove_image(&docker, &image).await;
+        return Err(docker::explain(&error));
+    }
+    sqlx::query(
+        "UPDATE sources SET commit = $2, message = $3, image = $4, deployed_at = now()
+         WHERE service_id = $1",
+    )
+    .bind(id)
+    .bind(commit)
+    .bind(message)
+    .bind(image)
+    .execute(&state.db)
+    .await
+    .map_err(|error| internal(error.into()))?;
+    if let Some(old_image) = old_image {
+        docker::remove_image(&docker, &old_image).await;
+    }
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct Watched {
+    service_id: i64,
+    node_id: i64,
+    seen: Option<String>,
+    #[sqlx(flatten)]
+    source: Repo,
+}
+
+/// Looks for new commits every minute. Unlike a webhook, this also works for panels that
+/// GitHub can't reach, and there's nothing to set up.
+pub async fn deploy_new_commits(state: AppState) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let watched: Result<Vec<Watched>, _> = sqlx::query_as(
+            "SELECT service_id, node_id, seen, repo, branch, dockerfile, token, auto_deploy
+             FROM sources JOIN services ON services.id = service_id WHERE auto_deploy",
+        )
+        .fetch_all(&state.db)
+        .await;
+        match watched {
+            Ok(watched) => {
+                state
+                    .runtime
+                    .check_errors()
+                    .retain(|id, _| watched.iter().any(|one| one.service_id == *id));
+                join_all(watched.into_iter().map(|one| check_commit(&state, one))).await;
+            }
+            Err(error) => tracing::error!(%error, "couldn't load the repositories"),
+        }
+    }
+}
+
+async fn check_commit(state: &AppState, watched: Watched) {
+    let id = watched.service_id;
+    match watched.source.latest().await {
+        Ok(commit) => {
+            state.runtime.check_errors().remove(&id);
+            let is_new = watched.seen.is_none_or(|seen| seen != commit);
+            if is_new && state.nodes.docker(watched.node_id).await.is_ok() {
+                // If it's busy, the next round gets it.
+                let _ = deploy_in_background(state, id);
+            }
+        }
+        Err(reason) => {
+            state.runtime.check_errors().insert(id, reason);
+        }
+    }
+}
+
 /// Downloading an image can take minutes, so the request doesn't wait for it.
 fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
+    if row.template == GITHUB && row.built_image.is_none() {
+        return deploy_in_background(state, row.id);
+    }
     let claim = state.runtime.claim(row.id, "starting")?;
     let nodes = state.nodes.clone();
     tokio::spawn(async move {
@@ -620,7 +922,7 @@ pub async fn set_settings(
     let row = find(&state, id).await?;
     let (memory_mb, cpu_millis) = new.limits.check()?;
     let mut env = match &new.variables {
-        Some(text) if row.template == "custom" => read_variables(text)?,
+        Some(text) if is_custom(&row.template) => read_variables(text)?,
         _ => row.env.0.clone(),
     };
     if let Some(game) = game(&row.template) {
@@ -717,6 +1019,9 @@ pub async fn remove(
     docker::remove(&docker, &row.container)
         .await
         .map_err(ApiError::internal)?;
+    if let Some(image) = &row.built_image {
+        docker::remove_image(&docker, image).await;
+    }
     sqlx::query("DELETE FROM services WHERE id = $1")
         .bind(id)
         .execute(&state.db)

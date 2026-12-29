@@ -2,7 +2,7 @@ use std::{env, error::Error};
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::TcpListener;
-use voltadactyl::{AppState, router, watch_nodes};
+use voltadactyl::{AppState, router, watch_github, watch_nodes};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -22,6 +22,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|error| format!("couldn't connect to Postgres: {error}"))?;
     let state = AppState::new(db).await?;
     tokio::spawn(watch_nodes(state.clone()));
+    tokio::spawn(watch_github(state.clone()));
 
     let listener = TcpListener::bind(&addr).await?;
     tracing::info!("listening on http://{}", listener.local_addr()?);

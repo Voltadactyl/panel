@@ -35,6 +35,12 @@ export function AddService({ templates }: { templates: Template[] }) {
       >
         Add Docker image
       </Link>
+      <Link
+        href="/services/new/github"
+        className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
+      >
+        Deploy from GitHub
+      </Link>
     </div>
   )
 }

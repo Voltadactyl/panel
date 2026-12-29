@@ -25,8 +25,3 @@ export function formatDate(unixSeconds: number): string {
     timeZone: "UTC",
   }).format(unixSeconds * 1000)
 }
-
-/** Removes the color codes that programs add for terminals. */
-export function stripAnsi(text: string): string {
-  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
-}

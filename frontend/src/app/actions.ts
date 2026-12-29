@@ -77,6 +77,32 @@ function readSettings(values: Record<string, string>) {
   )
 }
 
+function readSource(values: Record<string, string>) {
+  return {
+    repo: values.repo ?? "",
+    branch: values.branch ?? "",
+    dockerfile: values.dockerfile ?? "",
+    token: values.token_password ?? "",
+    auto_deploy: values.auto_deploy === "on",
+  }
+}
+
+export async function saveSource(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const values = read(form)
+  const path = `/services/${Number(id)}/source`
+  const body = readSource(values)
+  return finish(await authedApi(path, { method: "PUT", body }), values)
+}
+
+export async function deployService(id: number): Promise<FormState> {
+  return finish(
+    await authedApi(`/services/${Number(id)}/deploy`, { method: "POST" })
+  )
+}
+
 function readLimits(values: Record<string, string>) {
   const number = (text?: string) => (text ? Number(text) : null)
   return {
@@ -130,6 +156,7 @@ export async function addService(
       ...readLimits(values),
       settings: readSettings(values),
       accept_eula: values.accept_eula === "on",
+      source: readSource(values),
     },
   })
   if (!result.ok) return failed(result.error, values)

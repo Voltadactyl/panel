@@ -1,21 +1,28 @@
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    time::Duration,
+};
 
 use bollard::{
-    Docker,
+    Docker, body_try_stream,
     errors::Error,
     models::{
-        ContainerCreateBody, ContainerInspectResponse, ContainerStateStatusEnum, EndpointSettings,
-        HostConfig, HostConfigLogConfig, Mount, MountType, NetworkConnectRequest,
+        BuildInfoAux, ContainerCreateBody, ContainerInspectResponse, ContainerStateStatusEnum,
+        EndpointSettings, HostConfig, HostConfigLogConfig, Mount, MountType, NetworkConnectRequest,
         NetworkCreateRequest, NetworkingConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum,
     },
     query_parameters::{
-        CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectContainerOptions,
-        InspectImageOptions, InspectNetworkOptions, ListContainersOptionsBuilder,
-        LogsOptionsBuilder, RemoveContainerOptionsBuilder, RemoveVolumeOptionsBuilder,
+        BuildImageOptionsBuilder, BuilderVersion, CreateContainerOptionsBuilder,
+        CreateImageOptionsBuilder, InspectContainerOptions, InspectImageOptions,
+        InspectNetworkOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
+        RemoveContainerOptionsBuilder, RemoveImageOptions, RemoveVolumeOptionsBuilder,
         RenameContainerOptionsBuilder, StartContainerOptions, StopContainerOptions,
     },
 };
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::{Stream, StreamExt, TryStreamExt};
+
+use tokio::time::sleep;
 
 /// Services share this network, so they can reach each other by name.
 const NETWORK: &str = "voltadactyl";
@@ -29,6 +36,8 @@ pub struct Spec {
     pub container: String,
     pub name: String,
     pub image: String,
+    /// Whether the panel built the image, so that it can't be downloaded.
+    pub is_built: bool,
     pub port: i32,
     /// The ports in the container that get the public port, such as 80/tcp.
     pub open: Vec<String>,
@@ -102,7 +111,9 @@ pub async fn start(docker: &Docker, spec: Spec) -> Result<(), Error> {
     let container = spec.container.clone();
     if inspect(docker, &container).await?.is_none() {
         let image = with_tag(&spec.image);
-        pull(docker, &image).await?;
+        if !spec.is_built {
+            pull(docker, &image).await?;
+        }
         let volumes = spec
             .data
             .map(|target| (container.clone(), target.to_owned()));
@@ -153,16 +164,33 @@ fn volumes(container: &ContainerInspectResponse) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Runs a service on an image that was just built, keeping its volumes.
+pub async fn deploy(docker: &Docker, spec: Spec) -> Result<(), Error> {
+    if inspect(docker, &spec.container).await?.is_some() {
+        let image = spec.image.clone();
+        swap(docker, spec, Some(image)).await
+    } else {
+        start(docker, spec).await
+    }
+}
+
 /// Swaps the service's container for one with new settings, on the same image and volumes.
 /// If that fails, the old container is put back.
 pub async fn replace(docker: &Docker, spec: Spec) -> Result<(), Error> {
+    swap(docker, spec, None).await
+}
+
+async fn swap(docker: &Docker, spec: Spec, image: Option<String>) -> Result<(), Error> {
     let container = spec.container.clone();
     let Some(old) = inspect(docker, &container).await? else {
         return Ok(());
     };
     let status = old.state.as_ref().and_then(|state| state.status);
     let was_stopped = status == Some(ContainerStateStatusEnum::EXITED);
-    let image = old.image.clone().unwrap_or_else(|| with_tag(&spec.image));
+    let is_new = image.is_some();
+    let image = image
+        .or(old.image.clone())
+        .unwrap_or_else(|| with_tag(&spec.image));
 
     let previous = previous(&container);
     remove_container(docker, &previous).await?;
@@ -183,6 +211,9 @@ pub async fn replace(docker: &Docker, spec: Spec) -> Result<(), Error> {
             docker
                 .start_container(&container, None::<StartContainerOptions>)
                 .await?;
+            if is_new {
+                watch(docker, &container).await?;
+            }
         }
         Ok(())
     };
@@ -198,6 +229,26 @@ pub async fn replace(docker: &Docker, spec: Spec) -> Result<(), Error> {
         return Err(error);
     }
     remove_container(docker, &previous).await
+}
+
+/// Fails if a container stops within a few seconds, with the last lines it wrote.
+async fn watch(docker: &Docker, container: &str) -> Result<(), Error> {
+    for _ in 0..10 {
+        sleep(Duration::from_millis(500)).await;
+        let options = None::<InspectContainerOptions>;
+        let found = docker.inspect_container(container, options).await?;
+        let status = found.state.and_then(|state| state.status);
+        let runs = status == Some(ContainerStateStatusEnum::RUNNING);
+        if !runs || found.restart_count.is_some_and(|count| count > 0) {
+            let logs = logs(docker, container).await?;
+            let lines: Vec<_> = logs.trim().lines().collect();
+            let last = lines[lines.len().saturating_sub(5)..].join("\n");
+            return Err(Error::DockerStreamError {
+                error: format!("The new version stopped right after it started. {last}"),
+            });
+        }
+    }
+    Ok(())
 }
 
 async fn create(
@@ -373,6 +424,53 @@ async fn pull(docker: &Docker, image: &str) -> Result<(), Error> {
     }
 }
 
+/// Builds an image from a tar file with code, and reports its progress line by line.
+pub async fn build(
+    docker: &Docker,
+    image: &str,
+    dockerfile: &str,
+    code: impl Stream<Item = io::Result<Vec<u8>>> + Send + 'static,
+    mut report: impl FnMut(&str),
+) -> Result<(), Error> {
+    let options = BuildImageOptionsBuilder::new()
+        .t(image)
+        .dockerfile(dockerfile)
+        .version(BuilderVersion::BuilderBuildKit)
+        // BuildKit gives colons here a meaning of their own.
+        .session(&image.replace(':', "-"))
+        .build();
+    let code = body_try_stream(code.map_ok(Into::into));
+    let mut progress = docker.build_image(options, None, Some(code)).boxed();
+    let mut started = HashSet::new();
+    while let Some(info) = progress.next().await {
+        let info = info?;
+        if let Some(BuildInfoAux::BuildKit(status)) = info.aux {
+            for step in status.vertexes {
+                if step.started.is_some() && started.insert(step.digest) {
+                    report(&format!("> {}\n", step.name));
+                }
+            }
+            for log in status.logs {
+                report(&plain(&String::from_utf8_lossy(&log.msg)));
+            }
+        }
+        if let Some(message) = info.error_detail.and_then(|error| error.message) {
+            return Err(Error::DockerStreamError { error: message });
+        }
+    }
+    Ok(())
+}
+
+/// Deletes an image that the panel built. It only takes up space, so failing is fine.
+pub async fn remove_image(docker: &Docker, image: &str) {
+    let removed = docker
+        .remove_image(image, None::<RemoveImageOptions>, None)
+        .await;
+    if let Err(error) = removed {
+        tracing::warn!(%error, image, "couldn't remove an image");
+    }
+}
+
 /// Deletes a container if it exists, but keeps its volumes.
 async fn remove_container(docker: &Docker, container: &str) -> Result<(), Error> {
     let options = RemoveContainerOptionsBuilder::new().force(true).build();
@@ -420,9 +518,12 @@ pub fn plain(text: &str) -> String {
     while let Some(char) = chars.next() {
         match char {
             '\x1b' => {
-                // A code in brackets goes on until a letter. Other codes are shorter.
-                if let Some('[') = chars.next() {
-                    chars.find(|char| ('@'..='~').contains(char));
+                match chars.next() {
+                    // Colors and such go on until a letter.
+                    Some('[') => drop(chars.find(|char| ('@'..='~').contains(char))),
+                    // The title of the window goes on until a bell.
+                    Some(']') => drop(chars.find(|char| *char == '\x07')),
+                    _ => {}
                 }
             }
             '\r' => {}
@@ -436,6 +537,7 @@ pub fn plain(text: &str) -> String {
 pub fn explain(error: &Error) -> String {
     let message = match error {
         Error::DockerResponseServerError { message, .. } => message.clone(),
+        Error::DockerStreamError { error } => error.clone(),
         other => other.to_string(),
     };
     if message.contains("port is already allocated") || message.contains("address already in use") {
@@ -453,6 +555,7 @@ mod tests {
     fn colors_are_left_out() {
         assert_eq!(plain("\x1b[39;49m\x1b[31mBye!\r\n\x1b[mok"), "Bye!\nok");
         assert_eq!(plain("a [b] c\x1b"), "a [b] c");
+        assert_eq!(plain("\x1b]0;Terraria\x07ready"), "ready");
     }
 
     #[test]
