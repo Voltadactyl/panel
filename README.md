@@ -26,9 +26,16 @@ There is no login yet, so both only listen on `127.0.0.1`. Don't expose them to 
 
 ## Docker and Dokploy
 
-The `Dockerfile` builds one image with the backend and frontend. To deploy it on Dokploy, create an application from this repository and set:
+The `Dockerfile` builds one image with the backend and frontend. The panel has no login of its own yet, so don't put it on a public domain without protection.
+
+As a Dokploy **Application**:
 
 - **Build type:** Dockerfile
 - **Volume mount:** `/data`, which holds the database
 - **Domain:** container port `3000`
-- **Security:** a username and password, because the panel has no login of its own yet
+- **Security:** a username and password
+
+As a Dokploy **Compose** service:
+
+- **Compose path:** `./docker-compose.yml`
+- **Domain:** service `panel`, container port `3000`

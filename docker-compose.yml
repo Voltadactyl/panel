@@ -1,0 +1,12 @@
+services:
+  panel:
+    build: .
+    restart: unless-stopped
+    # Dokploy's proxy reaches this port through the domain you set up, so it isn't published.
+    expose:
+      - "3000"
+    volumes:
+      - data:/data
+
+volumes:
+  data:
