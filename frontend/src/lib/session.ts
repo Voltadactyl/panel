@@ -1,0 +1,39 @@
+import { cookies, headers } from "next/headers"
+import { redirect } from "next/navigation"
+
+import { api, type Result, type SessionStatus } from "@/lib/api"
+import { SESSION_COOKIE } from "@/lib/session-cookie"
+
+async function token() {
+  return (await cookies()).get(SESSION_COOKIE)?.value
+}
+
+/** Calls the backend as the logged-in account, or sends the visitor to the login page. */
+export async function authedApi<T>(
+  path: string,
+  init?: { method: string; body?: unknown }
+): Promise<Result<T>> {
+  const result = await api<T>(path, { ...init, token: await token() })
+  if (!result.ok && result.status === 401) redirect("/login")
+  return result
+}
+
+export async function getSession() {
+  return api<SessionStatus>("/session", { token: await token() })
+}
+
+export async function saveSession(value: string) {
+  const https = (await headers()).get("x-forwarded-proto") === "https"
+  ;(await cookies()).set(SESSION_COOKIE, value, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: https,
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  })
+}
+
+export async function endSession() {
+  await api<void>("/logout", { method: "POST", token: await token() })
+  ;(await cookies()).delete(SESSION_COOKIE)
+}

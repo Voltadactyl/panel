@@ -8,34 +8,38 @@ Soon™
 
 ## Development
 
-The backend is Rust (Axum and SQLite) and the frontend is Next.js with TypeScript and shadcn/ui. You need stable Rust, Node.js 22 and pnpm.
+The backend is Rust (Axum and Postgres) and the frontend is Next.js with TypeScript and shadcn/ui. You need stable Rust, Node.js 22, pnpm and Docker.
+
+Start Postgres:
+
+```bash
+docker run -d --name voltadactyl-dev-db -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5432:5432 postgres:17-alpine
+```
 
 Start the backend on port 4000:
 
 ```bash
-cd backend && cargo run
+cd backend && DATABASE_URL=postgres://postgres:dev@127.0.0.1:5432/postgres cargo run
 ```
 
-In a second terminal, start the frontend on port 3000:
+In another terminal, start the frontend on port 3000:
 
 ```bash
 cd frontend && pnpm install && pnpm dev
 ```
 
-There is no login yet, so both only listen on `127.0.0.1`. Don't expose them to the internet.
+`cargo test` needs the same `DATABASE_URL`. It creates a separate database for each test.
 
-## Docker and Dokploy
+## Accounts
 
-The `Dockerfile` builds one image with the backend and frontend. The panel has no login of its own yet, so don't put it on a public domain without protection.
+The first time you open the panel, it asks you to create the first account. That account is the admin and can add other accounts on the Admin page. Do this right after deploying, because until then anyone who opens the panel can.
 
-As a Dokploy **Application**:
+## Deploy on Dokploy
 
-- **Build type:** Dockerfile
-- **Volume mount:** `/data`, which holds the database
-- **Domain:** container port `3000`
-- **Security:** a username and password
-
-As a Dokploy **Compose** service:
+Create a **Compose** service from this repository. It runs the panel and its Postgres database.
 
 - **Compose path:** `./docker-compose.yml`
-- **Domain:** service `panel`, container port `3000`
+- **Environment:** `POSTGRES_PASSWORD=` followed by a long random password
+- **Domain:** service `panel`, container port `3000`, with HTTPS on
+
+Set the password before the first deploy. Postgres keeps the first one it starts with.

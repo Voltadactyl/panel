@@ -1,6 +1,5 @@
 import type { Metadata } from "next"
 
-import { SiteHeader } from "@/components/site-header"
 import { APP_ICON_URL } from "@/lib/brand"
 
 import "./globals.css"
@@ -14,12 +13,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className="antialiased">
-      <body className="min-h-dvh">
-        <SiteHeader />
-        <main className="mx-auto max-w-5xl px-5 py-10 sm:px-8 sm:py-14">
-          {children}
-        </main>
-      </body>
+      <body className="min-h-dvh">{children}</body>
     </html>
   )
 }

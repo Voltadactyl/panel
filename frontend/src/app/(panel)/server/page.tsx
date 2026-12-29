@@ -1,12 +1,12 @@
 import type { Metadata } from "next"
-import { connection } from "next/server"
 import { Suspense } from "react"
 
 import { AutoRefresh } from "@/components/auto-refresh"
 import { LoadError } from "@/components/load-error"
 import { Progress } from "@/components/ui/progress"
-import { api, type Server, type Usage } from "@/lib/api"
+import { type Server, type Usage } from "@/lib/api"
 import { formatBytes, formatUptime } from "@/lib/format"
+import { authedApi } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Server" }
 
@@ -25,8 +25,7 @@ export default function ServerPage() {
 }
 
 async function ServerDetails() {
-  await connection()
-  const result = await api<Server>("/server")
+  const result = await authedApi<Server>("/server")
   if (!result.ok) return <LoadError message={result.error} />
 
   const server = result.data

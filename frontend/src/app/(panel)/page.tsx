@@ -1,9 +1,9 @@
-import { connection } from "next/server"
 import { Suspense } from "react"
 
+import { removeApp } from "@/app/actions"
 import { AddAppDialog } from "@/components/add-app-dialog"
 import { LoadError } from "@/components/load-error"
-import { RemoveAppButton } from "@/components/remove-app-button"
+import { RemoveButton } from "@/components/remove-button"
 import {
   Table,
   TableBody,
@@ -12,8 +12,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { api, type App } from "@/lib/api"
+import { type App } from "@/lib/api"
 import { formatDate } from "@/lib/format"
+import { authedApi } from "@/lib/session"
 
 export default function AppsPage() {
   return (
@@ -30,8 +31,7 @@ export default function AppsPage() {
 }
 
 async function Apps() {
-  await connection()
-  const result = await api<App[]>("/apps")
+  const result = await authedApi<App[]>("/apps")
   if (!result.ok) return <LoadError message={result.error} />
 
   const apps = result.data
@@ -77,7 +77,12 @@ async function Apps() {
                 {formatDate(app.created_at)}
               </TableCell>
               <TableCell className="w-12 pr-0 text-right">
-                <RemoveAppButton id={app.id} name={app.name} />
+                <RemoveButton
+                  name={app.name}
+                  action={removeApp.bind(null, app.id)}
+                  label="Remove app"
+                  description="This deletes the app's saved settings from the panel."
+                />
               </TableCell>
             </TableRow>
           ))}

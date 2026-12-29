@@ -3,7 +3,6 @@
 import { Trash2 } from "lucide-react"
 import { useState, useTransition } from "react"
 
-import { removeApp } from "@/app/actions"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,14 +16,24 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 
-export function RemoveAppButton({ id, name }: { id: number; name: string }) {
+export function RemoveButton({
+  name,
+  action,
+  label,
+  description,
+}: {
+  name: string
+  action: () => Promise<{ error?: string }>
+  label: string
+  description: string
+}) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
   const [pending, startTransition] = useTransition()
 
   function remove() {
     startTransition(async () => {
-      const result = await removeApp(id)
+      const result = await action()
       setError(result.error)
       if (!result.error) setOpen(false)
     })
@@ -48,9 +57,7 @@ export function RemoveAppButton({ id, name }: { id: number; name: string }) {
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove {name}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            This deletes the app&apos;s saved settings from the panel.
-          </AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         {error && (
           <p role="alert" className="text-sm text-destructive">
@@ -64,7 +71,7 @@ export function RemoveAppButton({ id, name }: { id: number; name: string }) {
             onClick={remove}
             disabled={pending}
           >
-            {pending ? "Removing…" : "Remove app"}
+            {pending ? "Removing…" : label}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

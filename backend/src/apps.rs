@@ -12,7 +12,7 @@ pub struct App {
     id: i64,
     name: String,
     image: String,
-    port: u16,
+    port: i32,
     /// Unix timestamp in seconds.
     created_at: i64,
 }
@@ -53,9 +53,12 @@ impl NewApp {
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<App>>, ApiError> {
-    let apps = sqlx::query_as("SELECT id, name, image, port, created_at FROM apps ORDER BY name")
-        .fetch_all(&state.db)
-        .await?;
+    let apps = sqlx::query_as(
+        "SELECT id, name, image, port, extract(epoch FROM created_at)::bigint AS created_at
+         FROM apps ORDER BY name",
+    )
+    .fetch_all(&state.db)
+    .await?;
     Ok(Json(apps))
 }
 
@@ -65,20 +68,15 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<App>), ApiError> {
     new.validate()?;
     let app = sqlx::query_as(
-        "INSERT INTO apps (name, image, port) VALUES (?, ?, ?)
-         RETURNING id, name, image, port, created_at",
+        "INSERT INTO apps (name, image, port) VALUES ($1, $2, $3)
+         RETURNING id, name, image, port, extract(epoch FROM created_at)::bigint AS created_at",
     )
     .bind(new.name)
     .bind(new.image)
-    .bind(new.port)
+    .bind(i32::from(new.port))
     .fetch_one(&state.db)
     .await
-    .map_err(|error| match error.as_database_error() {
-        Some(db) if db.is_unique_violation() => {
-            ApiError::Conflict("An app with this name already exists.")
-        }
-        _ => ApiError::Database(error),
-    })?;
+    .map_err(|error| ApiError::unique(error, "An app with this name already exists."))?;
     Ok((StatusCode::CREATED, Json(app)))
 }
 
@@ -86,7 +84,7 @@ pub async fn remove(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
-    let result = sqlx::query("DELETE FROM apps WHERE id = ?")
+    let result = sqlx::query("DELETE FROM apps WHERE id = $1")
         .bind(id)
         .execute(&state.db)
         .await?;

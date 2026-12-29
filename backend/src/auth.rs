@@ -1,0 +1,230 @@
+use std::sync::Arc;
+
+use argon2::{
+    Argon2,
+    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
+};
+use axum::{
+    Json,
+    extract::{FromRequestParts, Request, State},
+    http::{HeaderMap, StatusCode, header, request::Parts},
+    middleware::Next,
+    response::Response,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tokio::sync::Semaphore;
+
+use crate::{AppState, error::ApiError, users};
+
+pub const MAX_PASSWORD_BYTES: usize = 512;
+
+/// Hashes and checks passwords with Argon2id, a few at a time because each one is slow
+/// and memory-hungry on purpose.
+#[derive(Clone)]
+pub struct Passwords {
+    slots: Arc<Semaphore>,
+    /// Checked when a username doesn't exist, so that login takes just as long.
+    decoy: Arc<str>,
+}
+
+impl Passwords {
+    pub fn new() -> Result<Self, argon2::password_hash::Error> {
+        Ok(Self {
+            slots: Arc::new(Semaphore::new(4)),
+            decoy: Argon2::default()
+                .hash_password(b"decoy")?
+                .to_string()
+                .into(),
+        })
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let _slot = self.slots.acquire().await.map_err(ApiError::internal)?;
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(ApiError::internal)?
+    }
+
+    pub async fn hash(&self, password: String) -> Result<String, ApiError> {
+        self.run(move || {
+            Argon2::default()
+                .hash_password(password.as_bytes())
+                .map(|hash| hash.to_string())
+                .map_err(ApiError::internal)
+        })
+        .await
+    }
+
+    async fn verify(&self, password: String, hash: Option<String>) -> Result<bool, ApiError> {
+        let decoy = self.decoy.clone();
+        self.run(move || {
+            let known = hash.is_some();
+            let hash = hash.as_deref().unwrap_or(&decoy);
+            let hash = PasswordHash::new(hash).map_err(ApiError::internal)?;
+            let matches = Argon2::default()
+                .verify_password(password.as_bytes(), &hash)
+                .is_ok();
+            Ok(known && matches)
+        })
+        .await
+    }
+}
+
+/// The account a request is logged in as.
+#[derive(Clone, Serialize, sqlx::FromRow)]
+pub struct CurrentUser {
+    pub id: i64,
+    pub username: String,
+    pub is_admin: bool,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        parts
+            .extensions
+            .get::<Self>()
+            .cloned()
+            .ok_or(ApiError::Unauthorized("Log in to continue."))
+    }
+}
+
+/// Rejects requests without a valid session.
+pub async fn require_login(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let user = find_user(&state.db, request.headers())
+        .await?
+        .ok_or(ApiError::Unauthorized("Log in to continue."))?;
+    request.extensions_mut().insert(user);
+    Ok(next.run(request).await)
+}
+
+/// Rejects accounts that aren't admins. Runs after [`require_login`].
+pub async fn require_admin(
+    user: CurrentUser,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden("Only admins can do this."));
+    }
+    Ok(next.run(request).await)
+}
+
+fn token_hash(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+}
+
+async fn find_user(db: &PgPool, headers: &HeaderMap) -> Result<Option<CurrentUser>, ApiError> {
+    let Some(token) = bearer_token(headers) else {
+        return Ok(None);
+    };
+    let user = sqlx::query_as(
+        "SELECT users.id, users.username, users.is_admin FROM sessions
+         JOIN users ON users.id = sessions.user_id
+         WHERE sessions.token_hash = $1 AND sessions.expires_at > now()",
+    )
+    .bind(token_hash(token))
+    .fetch_optional(db)
+    .await?;
+    Ok(user)
+}
+
+#[derive(Serialize)]
+pub struct NewSession {
+    token: String,
+}
+
+/// Starts a session that lasts 30 days.
+pub async fn start_session(db: &PgPool, user_id: i64) -> Result<NewSession, ApiError> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(ApiError::internal)?;
+    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
+        .execute(db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, expires_at)
+         VALUES ($1, $2, now() + interval '30 days')",
+    )
+    .bind(token_hash(&token))
+    .bind(user_id)
+    .execute(db)
+    .await?;
+    Ok(NewSession { token })
+}
+
+#[derive(Serialize)]
+pub struct SessionStatus {
+    setup_required: bool,
+    user: Option<CurrentUser>,
+}
+
+pub async fn status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<SessionStatus>, ApiError> {
+    Ok(Json(SessionStatus {
+        setup_required: users::setup_required(&state.db).await?,
+        user: find_user(&state.db, &headers).await?,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct Credentials {
+    username: String,
+    password: String,
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    Json(credentials): Json<Credentials>,
+) -> Result<Json<NewSession>, ApiError> {
+    const WRONG: ApiError = ApiError::Unauthorized("Wrong username or password.");
+
+    if credentials.password.len() > MAX_PASSWORD_BYTES {
+        return Err(WRONG);
+    }
+    let found: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
+            .bind(credentials.username)
+            .fetch_optional(&state.db)
+            .await?;
+    let (id, hash) = found.unzip();
+    let valid = state.passwords.verify(credentials.password, hash).await?;
+    match id {
+        Some(id) if valid => Ok(Json(start_session(&state.db, id).await?)),
+        _ => Err(WRONG),
+    }
+}
+
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    if let Some(token) = bearer_token(&headers) {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind(token_hash(token))
+            .execute(&state.db)
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

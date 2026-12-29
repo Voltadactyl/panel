@@ -1,6 +1,6 @@
 use std::{env, error::Error};
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::TcpListener;
 use voltadactyl::{AppState, router};
 
@@ -8,14 +8,18 @@ use voltadactyl::{AppState, router};
 async fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt::init();
 
-    // The API has no authentication yet, so it only listens on this machine by default.
+    // The frontend is the only client, so this only listens on the same machine by default.
     let addr = env::var("VOLTADACTYL_ADDR").unwrap_or_else(|_| "127.0.0.1:4000".into());
-    let db_path = env::var("VOLTADACTYL_DB").unwrap_or_else(|_| "voltadactyl.db".into());
 
-    let options = SqliteConnectOptions::new()
-        .filename(&db_path)
-        .create_if_missing(true);
-    let db = SqlitePoolOptions::new().connect_with(options).await?;
+    // Without DATABASE_URL, the standard PGHOST, PGUSER, PGPASSWORD and PGDATABASE apply.
+    let options: PgConnectOptions = match env::var("DATABASE_URL") {
+        Ok(url) => url.parse()?,
+        Err(_) => PgConnectOptions::new(),
+    };
+    let db = PgPoolOptions::new()
+        .connect_with(options)
+        .await
+        .map_err(|error| format!("couldn't connect to Postgres: {error}"))?;
     let state = AppState::new(db).await?;
 
     let listener = TcpListener::bind(&addr).await?;

@@ -20,7 +20,11 @@ test("handles an empty response", async () => {
 
 test("passes on the backend's error message", async () => {
   stubFetch(async () => Response.json({ error: "Taken." }, { status: 409 }))
-  expect(await api("/apps")).toEqual({ ok: false, error: "Taken." })
+  expect(await api("/apps")).toEqual({
+    ok: false,
+    status: 409,
+    error: "Taken.",
+  })
 })
 
 test("explains when the backend is down", async () => {
@@ -31,4 +35,11 @@ test("explains when the backend is down", async () => {
     ok: false,
     error: expect.stringContaining("Can't reach the backend"),
   })
+})
+
+test("sends the session token", async () => {
+  stubFetch(async () => Response.json([]))
+  await api("/apps", { token: "abc" })
+  const headers = vi.mocked(fetch).mock.calls[0][1]?.headers as Headers
+  expect(headers.get("Authorization")).toBe("Bearer abc")
 })

@@ -1,6 +1,6 @@
 "use client"
 
-import { useActionState, useState } from "react"
+import { useActionState, useId, useState } from "react"
 
 import { addApp, type AddAppState } from "@/app/actions"
 import { Button } from "@/components/ui/button"
@@ -39,6 +39,7 @@ export function AddAppDialog() {
 }
 
 function AddAppForm({ onAdded }: { onAdded: () => void }) {
+  const id = useId()
   const [state, action, pending] = useActionState(
     async (_: AddAppState, form: FormData) => {
       const next = await addApp(form)
@@ -51,25 +52,25 @@ function AddAppForm({ onAdded }: { onAdded: () => void }) {
   return (
     <form action={action} className="grid gap-4">
       <div className="grid gap-2">
-        <Label htmlFor="name">Name</Label>
+        <Label htmlFor={`${id}-name`}>Name</Label>
         <Input
-          id="name"
+          id={`${id}-name`}
           name="name"
           required
           maxLength={40}
           autoComplete="off"
           autoCapitalize="none"
           defaultValue={state.values?.name}
-          aria-describedby="name-hint"
+          aria-describedby={`${id}-hint`}
         />
-        <p id="name-hint" className="text-xs text-muted-foreground">
+        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
           Lowercase letters, numbers and hyphens
         </p>
       </div>
       <div className="grid gap-2">
-        <Label htmlFor="image">Docker image</Label>
+        <Label htmlFor={`${id}-image`}>Docker image</Label>
         <Input
-          id="image"
+          id={`${id}-image`}
           name="image"
           required
           maxLength={255}
@@ -80,9 +81,9 @@ function AddAppForm({ onAdded }: { onAdded: () => void }) {
         />
       </div>
       <div className="grid gap-2">
-        <Label htmlFor="port">Port the app listens on</Label>
+        <Label htmlFor={`${id}-port`}>Port the app listens on</Label>
         <Input
-          id="port"
+          id={`${id}-port`}
           name="port"
           type="number"
           min={1}
