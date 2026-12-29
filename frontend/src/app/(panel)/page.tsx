@@ -1,10 +1,10 @@
 import Link from "next/link"
 import { Suspense } from "react"
 
+import { AddService } from "@/components/add-service"
 import { AutoRefresh } from "@/components/auto-refresh"
 import { LoadError } from "@/components/load-error"
 import { ServiceStatus } from "@/components/service-status"
-import { buttonVariants } from "@/components/ui/button"
 import {
   Table,
   TableBody,
@@ -13,7 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { Service } from "@/lib/api"
+import type { Service, Template } from "@/lib/api"
 import { formatDate } from "@/lib/format"
 import { authedApi, getSession } from "@/lib/session"
 
@@ -38,20 +38,15 @@ async function Services() {
     getSession(),
   ])
   const isAdmin = session.ok && !!session.data.user?.is_admin
-  const add = isAdmin && (
-    <Link
-      href="/services/new"
-      className={buttonVariants({ size: "lg", className: "px-4" })}
-    >
-      Add service
-    </Link>
-  )
+  const templates = isAdmin
+    ? await authedApi<Template[]>("/templates")
+    : undefined
 
   return (
     <>
-      <div className="mb-8 flex items-center justify-between gap-4">
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-5">
         <h1 className="wordmark text-4xl">Services</h1>
-        {add}
+        {templates?.ok && <AddService templates={templates.data} />}
       </div>
       <AutoRefresh seconds={5} />
       {!result.ok ? (

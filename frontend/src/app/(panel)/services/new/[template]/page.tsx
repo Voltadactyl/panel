@@ -32,10 +32,10 @@ async function Content({ params }: Props) {
   return (
     <div className="max-w-md">
       <Link
-        href="/services/new"
+        href="/"
         className="text-sm font-medium underline underline-offset-4"
       >
-        All templates
+        Back to services
       </Link>
       <h1 className="wordmark mt-4 mb-3 text-4xl">
         Add {template?.name ?? "a Docker image"}
