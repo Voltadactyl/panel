@@ -18,13 +18,14 @@ COPY --from=backend /src/target/release/voltadactyl /usr/local/bin/
 COPY --from=frontend /src/.next/standalone ./
 COPY --from=frontend /src/.next/static ./.next/static
 RUN chown node:node /app/.next
-USER node
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s CMD ["node", "-e", "Promise.all(['http://127.0.0.1:3000/', 'http://127.0.0.1:4000/api/health'].map((url) => fetch(url))).then((all) => process.exit(all.every((r) => r.ok) ? 0 : 1), () => process.exit(1))"]
 # Runs the backend and frontend together, and stops the container if either exits.
+# Only the backend is root, which it needs to use Docker. The frontend faces the internet.
 SHELL ["bash", "-c"]
 CMD stop() { kill -INT $(jobs -p) 2>/dev/null; wait; }; \
   trap "stop; exit 0" TERM INT; \
   voltadactyl & \
-  HOSTNAME=0.0.0.0 PORT=3000 node server.js & \
+  HOSTNAME=0.0.0.0 PORT=3000 HOME=/tmp \
+    setpriv --reuid=node --regid=node --init-groups --no-new-privs node server.js & \
   wait -n; stop; exit 1

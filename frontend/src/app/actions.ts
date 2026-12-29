@@ -55,16 +55,59 @@ function readPort(value: string) {
 
 const BAD_PORT = "Enter a port from 1 to 65535."
 
-export async function addApp(form: FormData): Promise<FormState> {
+export async function addService(
+  template: string,
+  form: FormData
+): Promise<FormState> {
   const values = read(form)
-  const port = readPort(values.port)
-  if (!port) return failed(BAD_PORT, values)
-  const body = { ...values, port }
-  return finish(await authedApi("/apps", { method: "POST", body }), values)
+  const port = values.port ? readPort(values.port) : undefined
+  const public_port = values.public_port
+    ? readPort(values.public_port)
+    : undefined
+  if (port === null || public_port === null) return failed(BAD_PORT, values)
+  const result = await authedApi<{ id: number }>("/services", {
+    method: "POST",
+    body: { ...values, template, port, public_port },
+  })
+  if (!result.ok) return failed(result.error, values)
+  redirect(`/services/${result.data.id}`)
 }
 
-export async function removeApp(id: number): Promise<FormState> {
-  return finish(await authedApi(`/apps/${Number(id)}`, { method: "DELETE" }))
+export async function startService(id: number): Promise<FormState> {
+  return finish(
+    await authedApi(`/services/${Number(id)}/start`, { method: "POST" })
+  )
+}
+
+export async function stopService(id: number): Promise<FormState> {
+  return finish(
+    await authedApi(`/services/${Number(id)}/stop`, { method: "POST" })
+  )
+}
+
+export async function restartService(id: number): Promise<FormState> {
+  return finish(
+    await authedApi(`/services/${Number(id)}/restart`, { method: "POST" })
+  )
+}
+
+export async function removeService(id: number): Promise<FormState> {
+  const result = await authedApi(`/services/${Number(id)}`, {
+    method: "DELETE",
+  })
+  if (!result.ok) return failed(result.error)
+  redirect("/")
+}
+
+/** Gets a ticket that opens one terminal within the next half minute. */
+export async function openTerminal(
+  id: number
+): Promise<{ ticket?: string; error?: string }> {
+  const result = await authedApi<{ ticket: string }>(
+    `/services/${Number(id)}/terminal`,
+    { method: "POST" }
+  )
+  return result.ok ? result.data : { error: result.error }
 }
 
 const AFTER = {

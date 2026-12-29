@@ -1,0 +1,24 @@
+import type { ServiceStatus as Status } from "@/lib/api"
+import { cn } from "@/lib/utils"
+
+const STATUSES: Record<Status, { label: string; dot: string }> = {
+  running: { label: "Running", dot: "bg-[#2f7d4f] dark:bg-[#6cc08b]" },
+  starting: { label: "Starting…", dot: "bg-primary animate-pulse" },
+  stopping: { label: "Stopping…", dot: "bg-primary animate-pulse" },
+  removing: { label: "Removing…", dot: "bg-primary animate-pulse" },
+  stopped: { label: "Stopped", dot: "border-2 border-muted-foreground" },
+  crashing: { label: "Keeps crashing", dot: "bg-destructive" },
+  failed: { label: "Couldn't start", dot: "bg-destructive" },
+  unknown: { label: "Unknown", dot: "border-2 border-muted-foreground" },
+}
+
+export function ServiceStatus({ status }: { status: Status }) {
+  const { label, dot } = STATUSES[status]
+
+  return (
+    <span className="inline-flex items-center gap-2 whitespace-nowrap">
+      <span aria-hidden className={cn("size-2.5 rounded-full", dot)} />
+      {label}
+    </span>
+  )
+}

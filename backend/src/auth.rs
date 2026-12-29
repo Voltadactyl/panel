@@ -150,6 +150,26 @@ pub async fn require_admin(
     Ok(next.run(request).await)
 }
 
+/// A random secret of this many bytes, written in hexadecimal.
+pub fn random_hex(bytes: usize) -> Result<String, ApiError> {
+    let mut random = vec![0u8; bytes];
+    getrandom::fill(&mut random).map_err(ApiError::internal)?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Whether this session is still valid and still belongs to an admin.
+pub async fn is_admin_session(db: &PgPool, token_hash: &[u8]) -> bool {
+    sqlx::query_scalar(
+        "SELECT is_admin AND NOT must_confirm_email
+         FROM sessions JOIN users ON users.id = sessions.user_id
+         WHERE token_hash = $1 AND expires_at > now()",
+    )
+    .bind(token_hash)
+    .fetch_optional(db)
+    .await
+    .is_ok_and(|admin| admin.unwrap_or(false))
+}
+
 pub fn token_hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
@@ -186,9 +206,7 @@ pub struct NewSession {
 
 /// Starts a session that lasts 30 days.
 pub async fn start_session(db: &PgPool, user_id: i64) -> Result<NewSession, ApiError> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(ApiError::internal)?;
-    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let token = random_hex(32)?;
 
     sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
         .execute(db)

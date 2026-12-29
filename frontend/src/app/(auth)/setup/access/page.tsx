@@ -25,8 +25,8 @@ async function Content() {
   return (
     <>
       <SetupStep step={4} title="Who can join?">
-        Members can manage apps and see the server. You can change this later in
-        the admin panel.
+        Members can see which services are running and how busy the server is.
+        You can change this later in the admin panel.
       </SetupStep>
       <ActionForm action={setUpAccess} submitLabel="Finish and open the panel">
         <fieldset className="grid gap-4">

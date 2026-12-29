@@ -15,6 +15,8 @@ pub enum ApiError {
     TooMany(&'static str),
     /// Another server, such as the mail server, let us down.
     BadGateway(&'static str),
+    /// Something the panel depends on, such as Docker, isn't available.
+    Unavailable(&'static str),
     /// The account has to confirm its email address first.
     Unconfirmed,
     NotFound(&'static str),
@@ -51,6 +53,7 @@ impl IntoResponse for ApiError {
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message),
             Self::BadGateway(message) => (StatusCode::BAD_GATEWAY, message),
+            Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             Self::Unconfirmed => {
                 return (
                     StatusCode::FORBIDDEN,

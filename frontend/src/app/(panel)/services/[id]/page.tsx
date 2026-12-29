@@ -1,0 +1,146 @@
+import type { Metadata } from "next"
+import { headers } from "next/headers"
+import { notFound } from "next/navigation"
+import { Suspense } from "react"
+
+import {
+  removeService,
+  restartService,
+  startService,
+  stopService,
+} from "@/app/actions"
+import { ActionButton } from "@/components/action-button"
+import { AutoRefresh } from "@/components/auto-refresh"
+import { Copyable } from "@/components/copyable"
+import { LoadError } from "@/components/load-error"
+import { Logs } from "@/components/logs"
+import { RemoveButton } from "@/components/remove-button"
+import { ServiceStatus } from "@/components/service-status"
+import { Terminal } from "@/components/terminal"
+import type { ServiceDetails } from "@/lib/api"
+import { stripAnsi } from "@/lib/format"
+import { authedApi } from "@/lib/session"
+
+export const metadata: Metadata = { title: "Service" }
+
+type Props = { params: Promise<{ id: string }> }
+
+export default function ServicePage({ params }: Props) {
+  return (
+    <Suspense
+      fallback={<p className="text-muted-foreground">Loading service…</p>}
+    >
+      <Content params={params} />
+    </Suspense>
+  )
+}
+
+async function Content({ params }: Props) {
+  const id = Number((await params).id)
+  if (!Number.isSafeInteger(id)) notFound()
+  const [result, logs] = await Promise.all([
+    authedApi<ServiceDetails>(`/services/${id}`),
+    authedApi<{ text: string }>(`/services/${id}/logs`),
+  ])
+  if (!result.ok) {
+    if (result.status === 404) notFound()
+    return <LoadError message={result.error} />
+  }
+  const service = result.data
+  const { name, status } = service
+
+  return (
+    <>
+      <AutoRefresh seconds={3} />
+      <div className="mb-10 flex flex-wrap items-start justify-between gap-x-8 gap-y-5">
+        <div className="min-w-0">
+          <h1 className="wordmark text-4xl break-words">{name}</h1>
+          <p className="mt-3 flex flex-wrap gap-x-5 gap-y-1">
+            <ServiceStatus status={status} />
+            <span className="break-all text-muted-foreground">
+              {service.image}
+            </span>
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {(status === "stopped" || status === "failed") && (
+            <ActionButton action={startService.bind(null, id)} label="Start" />
+          )}
+          {(status === "running" || status === "crashing") && (
+            <>
+              <ActionButton
+                action={restartService.bind(null, id)}
+                label="Restart"
+              />
+              <ActionButton action={stopService.bind(null, id)} label="Stop" />
+            </>
+          )}
+          <RemoveButton
+            name={name}
+            action={removeService.bind(null, id)}
+            label="Remove service"
+            description="This permanently deletes the service and all of its data."
+          />
+        </div>
+      </div>
+
+      {service.error && (
+        <p
+          role="alert"
+          className="mb-10 border-l-4 border-destructive bg-muted p-4 break-words"
+        >
+          {service.error}
+        </p>
+      )}
+
+      <div className="grid grid-cols-1 gap-12">
+        <section>
+          <h2 className="mb-4 text-xl font-bold">Terminal</h2>
+          {status === "running" ? (
+            <Terminal id={id} name={name} />
+          ) : (
+            <p className="text-muted-foreground">
+              Opens once the service is running.
+            </p>
+          )}
+        </section>
+
+        <section>
+          <h2 className="text-xl font-bold">Connection</h2>
+          <p className="mt-1 mb-3 text-muted-foreground">
+            For other services on this panel.
+          </p>
+          <dl className="border-t">
+            {service.connection.map((detail) => (
+              <Copyable key={detail.label} {...detail} />
+            ))}
+            {service.public_port && (
+              <Copyable
+                label="Public address"
+                value={`${await serverName()}:${service.public_port}`}
+                secret={false}
+              />
+            )}
+          </dl>
+        </section>
+
+        <section>
+          <h2 className="mb-4 text-xl font-bold">Logs</h2>
+          {!logs.ok ? (
+            <LoadError message={logs.error} />
+          ) : logs.data.text ? (
+            <Logs text={stripAnsi(logs.data.text)} />
+          ) : (
+            <p className="text-muted-foreground">Nothing logged yet.</p>
+          )}
+        </section>
+      </div>
+    </>
+  )
+}
+
+/** The name this panel was opened with, which also leads to the server's other ports. */
+async function serverName() {
+  const host = (await headers()).get("host") ?? "localhost"
+  return host.replace(/:\d+$/, "")
+}

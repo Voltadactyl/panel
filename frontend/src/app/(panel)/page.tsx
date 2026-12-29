@@ -1,9 +1,10 @@
+import Link from "next/link"
 import { Suspense } from "react"
 
-import { removeApp } from "@/app/actions"
-import { AddAppDialog } from "@/components/add-app-dialog"
+import { AutoRefresh } from "@/components/auto-refresh"
 import { LoadError } from "@/components/load-error"
-import { RemoveButton } from "@/components/remove-button"
+import { ServiceStatus } from "@/components/service-status"
+import { buttonVariants } from "@/components/ui/button"
 import {
   Table,
   TableBody,
@@ -12,91 +13,111 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { type App } from "@/lib/api"
+import type { Service } from "@/lib/api"
 import { formatDate } from "@/lib/format"
-import { authedApi } from "@/lib/session"
+import { authedApi, getSession } from "@/lib/session"
 
-export default function AppsPage() {
+export default function ServicesPage() {
+  return (
+    <Suspense
+      fallback={
+        <>
+          <h1 className="wordmark mb-8 text-4xl">Services</h1>
+          <p className="text-muted-foreground">Loading services…</p>
+        </>
+      }
+    >
+      <Services />
+    </Suspense>
+  )
+}
+
+async function Services() {
+  const [result, session] = await Promise.all([
+    authedApi<Service[]>("/services"),
+    getSession(),
+  ])
+  const isAdmin = session.ok && !!session.data.user?.is_admin
+  const add = isAdmin && (
+    <Link
+      href="/services/new"
+      className={buttonVariants({ size: "lg", className: "px-4" })}
+    >
+      Add service
+    </Link>
+  )
+
   return (
     <>
       <div className="mb-8 flex items-center justify-between gap-4">
-        <h1 className="wordmark text-4xl">Apps</h1>
-        <AddAppDialog />
+        <h1 className="wordmark text-4xl">Services</h1>
+        {add}
       </div>
-      <Suspense
-        fallback={<p className="text-muted-foreground">Loading apps…</p>}
-      >
-        <Apps />
-      </Suspense>
+      <AutoRefresh seconds={5} />
+      {!result.ok ? (
+        <LoadError message={result.error} />
+      ) : result.data.length === 0 ? (
+        <div className="bg-muted px-6 py-14 sm:px-10">
+          <p className="text-xl font-bold">No services yet</p>
+          <p className="mt-2 max-w-md text-muted-foreground">
+            {isAdmin
+              ? "Add a database, an app from a template, or your own Docker image."
+              : "Services appear here once an admin adds them."}
+          </p>
+        </div>
+      ) : (
+        <ServiceTable services={result.data} isAdmin={isAdmin} />
+      )}
     </>
   )
 }
 
-async function Apps() {
-  const result = await authedApi<App[]>("/apps")
-  if (!result.ok) return <LoadError message={result.error} />
-
-  const apps = result.data
-  if (apps.length === 0) {
-    return (
-      <div className="bg-muted px-6 py-14 sm:px-10">
-        <p className="text-xl font-bold">No apps yet</p>
-        <p className="mt-2 max-w-md text-muted-foreground">
-          Add an app with its Docker image and port. Deploying isn&apos;t built
-          yet, so for now the panel only saves the settings.
-        </p>
-      </div>
-    )
-  }
-
+function ServiceTable({
+  services,
+  isAdmin,
+}: {
+  services: Service[]
+  isAdmin: boolean
+}) {
   return (
-    <>
-      <Table className="text-base">
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead className="pl-0">Name</TableHead>
-            <TableHead>Image</TableHead>
-            <TableHead className="hidden text-right sm:table-cell">
-              Port
-            </TableHead>
-            <TableHead className="hidden text-right sm:table-cell">
-              Added
-            </TableHead>
-            <TableHead>
-              <span className="sr-only">Actions</span>
-            </TableHead>
+    <Table className="text-base">
+      <TableHeader>
+        <TableRow className="hover:bg-transparent">
+          <TableHead className="pl-0">Name</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead className="hidden sm:table-cell">Image</TableHead>
+          <TableHead className="hidden pr-0 text-right sm:table-cell">
+            Added
+          </TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {services.map((service) => (
+          <TableRow key={service.id} className="hover:bg-transparent">
+            <TableCell className="py-4 pl-0 font-semibold whitespace-normal break-words">
+              {isAdmin ? (
+                <Link
+                  href={`/services/${service.id}`}
+                  className="rounded-sm underline decoration-border decoration-2 underline-offset-4 outline-none hover:decoration-primary focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  {service.name}
+                </Link>
+              ) : (
+                service.name
+              )}
+            </TableCell>
+            <TableCell>
+              <ServiceStatus status={service.status} />
+            </TableCell>
+            <TableCell className="hidden whitespace-normal break-all text-muted-foreground sm:table-cell">
+              {service.image}
+            </TableCell>
+            <TableCell className="hidden pr-0 text-right text-muted-foreground sm:table-cell">
+              {formatDate(service.created_at)}
+            </TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {apps.map((app) => (
-            <TableRow key={app.id} className="hover:bg-transparent">
-              <TableCell className="py-4 pl-0 font-semibold whitespace-normal break-words">
-                {app.name}
-              </TableCell>
-              <TableCell className="whitespace-normal break-all text-muted-foreground">
-                {app.image}
-              </TableCell>
-              <TableCell className="hidden text-right tabular-nums sm:table-cell">
-                {app.port}
-              </TableCell>
-              <TableCell className="hidden text-right text-muted-foreground sm:table-cell">
-                {formatDate(app.created_at)}
-              </TableCell>
-              <TableCell className="w-12 pr-0 text-right">
-                <RemoveButton
-                  name={app.name}
-                  action={removeApp.bind(null, app.id)}
-                  label="Remove app"
-                  description="This deletes the app's saved settings from the panel."
-                />
-              </TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      <p className="mt-6 text-sm text-muted-foreground">
-        Deploying isn&apos;t built yet, so these apps are saved but not running.
-      </p>
-    </>
+        ))}
+      </TableBody>
+    </Table>
   )
 }

@@ -1,10 +1,11 @@
-use std::mem::take;
+use std::{mem::take, time::Duration};
 
 use axum::{
     Router,
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -12,7 +13,9 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     sync::mpsc::{UnboundedReceiver, unbounded_channel},
+    time::{sleep, timeout},
 };
+use tokio_tungstenite::connect_async;
 use tower::ServiceExt;
 use voltadactyl::{AppState, router};
 
@@ -187,9 +190,9 @@ async fn everything_else_needs_a_login(db: PgPool) {
         client.token = token;
         for (method, uri) in [
             (Method::GET, "/api/server"),
-            (Method::GET, "/api/apps"),
-            (Method::POST, "/api/apps"),
-            (Method::DELETE, "/api/apps/1"),
+            (Method::GET, "/api/services"),
+            (Method::POST, "/api/services"),
+            (Method::DELETE, "/api/services/1"),
             (Method::GET, "/api/users"),
             (Method::POST, "/api/users"),
             (Method::PATCH, "/api/users/1"),
@@ -255,7 +258,7 @@ async fn login_checks_the_password(db: PgPool) {
     // An email address works too, in any case.
     let by_email = json!({ "username": "Admin@Example.com", "password": PASSWORD });
     assert_eq!(admin.post("/api/login", by_email).await.0, StatusCode::OK);
-    let (status, _) = admin.login("admin").await.get("/api/apps").await;
+    let (status, _) = admin.login("admin").await.get("/api/services").await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -265,14 +268,17 @@ async fn sessions_end_on_logout_and_expiry(db: PgPool) {
     let second = first.login("admin").await;
 
     first.post("/api/logout", json!({})).await;
-    assert_eq!(first.get("/api/apps").await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(second.get("/api/apps").await.0, StatusCode::OK);
+    assert_eq!(first.get("/api/services").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(second.get("/api/services").await.0, StatusCode::OK);
 
     sqlx::query("UPDATE sessions SET expires_at = now()")
         .execute(&db)
         .await
         .unwrap();
-    assert_eq!(second.get("/api/apps").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        second.get("/api/services").await.0,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[sqlx::test]
@@ -312,7 +318,7 @@ async fn accounts_can_be_added_and_removed(db: PgPool) {
     let uri = format!("/api/users/{}", user["id"]);
     assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
     assert_eq!(admin.delete(&uri).await, StatusCode::NOT_FOUND);
-    assert_eq!(sam.get("/api/apps").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(sam.get("/api/services").await.0, StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test]
@@ -346,42 +352,158 @@ async fn server_reports_memory(db: PgPool) {
 }
 
 #[sqlx::test]
-async fn apps_can_be_added_listed_and_removed(db: PgPool) {
+async fn invalid_services_are_rejected(db: PgPool) {
     let admin = Client::admin(db).await;
-    let new = json!({ "name": "web", "image": "nginx:latest", "port": 80 });
-
-    let (status, app) = admin.post("/api/apps", new.clone()).await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(app["name"], "web");
-    assert_eq!(app["port"], 80);
-    assert!(app["created_at"].as_i64().unwrap() > 0);
-
-    let (status, body) = admin.post("/api/apps", new).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["error"], "An app with this name already exists.");
-
-    assert_eq!(admin.get("/api/apps").await.1, json!([app]));
-
-    let uri = format!("/api/apps/{}", app["id"]);
-    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
-    assert_eq!(admin.delete(&uri).await, StatusCode::NOT_FOUND);
-    assert_eq!(admin.get("/api/apps").await.1, json!([]));
+    let custom = |name: &str, image: &str, port: u32, variables: &str| {
+        json!({ "name": name, "template": "custom", "image": image, "port": port,
+                "variables": variables })
+    };
+    for new in [
+        custom("", "nginx", 80, ""),
+        custom("My App", "nginx", 80, ""),
+        custom("-web", "nginx", 80, ""),
+        custom("web", "ng inx", 80, ""),
+        custom("web", "nginx", 0, ""),
+        custom("web", "nginx", 70000, ""),
+        custom("web", "nginx", 80, "no equals sign"),
+        json!({ "name": "db", "template": "nonsense" }),
+        json!({ "name": "db", "template": "postgres", "public_port": 0 }),
+    ] {
+        let (status, _) = admin.post("/api/services", new.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{new}");
+    }
 }
 
 #[sqlx::test]
-async fn invalid_apps_are_rejected(db: PgPool) {
-    let admin = Client::admin(db).await;
-    for new in [
-        json!({ "name": "", "image": "nginx", "port": 80 }),
-        json!({ "name": "My App", "image": "nginx", "port": 80 }),
-        json!({ "name": "-web", "image": "nginx", "port": 80 }),
-        json!({ "name": "web", "image": "ng inx", "port": 80 }),
-        json!({ "name": "web", "image": "nginx", "port": 0 }),
-        json!({ "name": "web", "image": "nginx", "port": 70000 }),
-    ] {
-        let (status, _) = admin.post("/api/apps", new.clone()).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{new}");
+async fn only_admins_manage_services(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    admin.post("/api/users", account("sam")).await;
+    let sam = admin.login("sam").await;
+    sqlx::query(
+        "INSERT INTO services (name, image, port, container) VALUES ('web', 'nginx', 80, 'none')",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let (status, services) = sam.get("/api/services").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(services[0]["name"], "web");
+
+    let new = json!({ "name": "db", "template": "postgres" });
+    assert_eq!(
+        sam.post("/api/services", new).await.0,
+        StatusCode::FORBIDDEN
+    );
+    for path in ["", "/logs"] {
+        let (status, _) = sam.get(&format!("/api/services/1{path}")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
     }
+    for path in ["start", "stop", "restart", "terminal"] {
+        let (status, _) = sam
+            .post(&format!("/api/services/1/{path}"), json!({}))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(sam.delete("/api/services/1").await, StatusCode::FORBIDDEN);
+}
+
+/// Waits until a service has this status.
+async fn wait_for(admin: &Client, uri: &str, status: &str) -> Value {
+    for _ in 0..300 {
+        let (_, service) = admin.get(uri).await;
+        if service["status"] == status {
+            return service;
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+    panic!("{uri} never became {status}: {}", admin.get(uri).await.1);
+}
+
+/// Sends the hello, and optionally some input, then collects output until this text appears
+/// or the terminal closes.
+async fn terminal(address: &str, ticket: &Value, input: &str, until: &str) -> String {
+    let (mut socket, _) = connect_async(format!("ws://{address}/api/terminal"))
+        .await
+        .unwrap();
+    let hello = json!({ "ticket": ticket, "cols": 80, "rows": 24 });
+    socket.send(hello.to_string().into()).await.unwrap();
+    socket.send(input.as_bytes().to_vec().into()).await.unwrap();
+    let mut output = String::new();
+    while let Ok(Some(Ok(message))) = timeout(Duration::from_secs(20), socket.next()).await {
+        if message.is_binary() {
+            output.push_str(&String::from_utf8_lossy(&message.into_data()));
+        }
+        if output.contains(until) {
+            break;
+        }
+    }
+    let _ = socket.close(None).await;
+    output
+}
+
+/// Needs Docker, like the panel itself.
+#[sqlx::test]
+async fn a_service_runs_from_start_to_removal(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let new = json!({ "name": "cache", "template": "valkey" });
+    let (status, created) = admin.post("/api/services", new.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let uri = format!("/api/services/{}", created["id"]);
+    let service = wait_for(&admin, &uri, "running").await;
+    assert_eq!(service["connection"][0]["value"], "cache");
+    assert_eq!(
+        admin.post("/api/services", new).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let api = admin.api.clone();
+    tokio::spawn(async move { axum::serve(listener, api).await });
+
+    // The shell works, and valkey-cli is already logged in.
+    let (_, body) = admin.post(&format!("{uri}/terminal"), json!({})).await;
+    let input = "valkey-cli ping; echo $((40+2))end\n";
+    let output = terminal(&address, &body["ticket"], input, "42end").await;
+    assert!(output.contains("PONG"), "{output}");
+    // A ticket only works once.
+    let again = terminal(&address, &body["ticket"], input, "42end").await;
+    assert_eq!(again, "");
+
+    // The earlier shell is gone, so only this one is left.
+    sleep(Duration::from_secs(1)).await;
+    let (_, body) = admin.post(&format!("{uri}/terminal"), json!({})).await;
+    let input = "cat /proc/[0-9]*/environ | tr '\\0' '\\n' | grep ^VOLTADACTYL_TERMINAL \
+                 | sort -u | sed 's/=.*/ left/'; echo do''ne\n";
+    let output = terminal(&address, &body["ticket"], input, "done").await;
+    let left = output.matches("VOLTADACTYL_TERMINAL left").count();
+    assert_eq!(left, 1, "{output}");
+
+    let (_, logs) = admin.get(&format!("{uri}/logs")).await;
+    assert!(logs["text"].as_str().unwrap().contains("Ready to accept"));
+
+    let (status, _) = admin.post(&format!("{uri}/stop"), json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    wait_for(&admin, &uri, "stopped").await;
+    let (status, _) = admin.post(&format!("{uri}/start"), json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait_for(&admin, &uri, "running").await;
+
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
+    assert_eq!(admin.get(&uri).await.0, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn a_missing_image_is_explained(db: PgPool) {
+    let admin = Client::admin(db).await;
+    let new = json!({ "name": "web", "template": "custom", "port": 80,
+                      "image": "voltadactyl.invalid/none" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let uri = format!("/api/services/{}", created["id"]);
+    let service = wait_for(&admin, &uri, "failed").await;
+    assert!(!service["error"].as_str().unwrap().is_empty());
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
 }
 
 #[sqlx::test]
@@ -393,7 +515,7 @@ async fn only_admins_manage_accounts(db: PgPool) {
     let sam = admin.login("sam").await;
 
     // Regular accounts can use the panel but not manage accounts, including their own role.
-    assert_eq!(sam.get("/api/apps").await.0, StatusCode::OK);
+    assert_eq!(sam.get("/api/services").await.0, StatusCode::OK);
     let promote = json!({ "is_admin": true });
     assert_eq!(sam.get("/api/users").await.0, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -480,7 +602,7 @@ async fn signing_up_requires_a_confirmed_email(db: PgPool) {
     let message = mail.recv().await.unwrap();
     assert!(message.contains("To: sam@example.com"));
 
-    let (status, body) = sam.get("/api/apps").await;
+    let (status, body) = sam.get("/api/services").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "confirm_email");
     let (status, _) = sam
@@ -492,7 +614,7 @@ async fn signing_up_requires_a_confirmed_email(db: PgPool) {
         .post("/api/account/confirmation", code_in(&message))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(sam.get("/api/apps").await.0, StatusCode::OK);
+    assert_eq!(sam.get("/api/services").await.0, StatusCode::OK);
     assert_eq!(sam.get("/api/users").await.0, StatusCode::FORBIDDEN);
     let (_, session) = sam.get("/api/session").await;
     assert_eq!(session["user"]["email_confirmed"], true);
@@ -616,8 +738,8 @@ async fn profile_and_password_can_be_changed(db: PgPool) {
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     // This session continues, the others end and the old password stops working.
-    assert_eq!(admin.get("/api/apps").await.0, StatusCode::OK);
-    assert_eq!(other.get("/api/apps").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(admin.get("/api/services").await.0, StatusCode::OK);
+    assert_eq!(other.get("/api/services").await.0, StatusCode::UNAUTHORIZED);
     let (status, _) = admin.post("/api/login", account("admin")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
@@ -630,9 +752,18 @@ async fn accounts_from_the_first_version_keep_working(db: PgPool) {
         .execute(&db)
         .await
         .unwrap();
+    sqlx::query("INSERT INTO apps (name, image, port) VALUES ('web', 'nginx', 80)")
+        .execute(&db)
+        .await
+        .unwrap();
     let client = Client::new(db.clone()).await;
     let (_, session) = client.get("/api/session").await;
     assert_eq!(session["setup_required"], false);
+    let container: String = sqlx::query_scalar("SELECT container FROM services WHERE name = 'web'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(container.starts_with("voltadactyl-web-"));
     let blocked: bool = sqlx::query_scalar("SELECT must_confirm_email FROM users")
         .fetch_one(&db)
         .await

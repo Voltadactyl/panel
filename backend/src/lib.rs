@@ -1,9 +1,12 @@
 mod account;
-mod apps;
 mod auth;
+mod docker;
 mod error;
 mod mail;
 mod server;
+mod services;
+mod templates;
+mod terminal;
 mod users;
 
 use std::{
@@ -13,7 +16,7 @@ use std::{
 
 use axum::{
     Json, Router, middleware,
-    routing::{delete, get, patch, post, put},
+    routing::{get, patch, post, put},
 };
 use sqlx::PgPool;
 use sysinfo::System;
@@ -25,6 +28,8 @@ pub struct AppState {
     pub(crate) passwords: auth::Passwords,
     /// Kept between requests because CPU usage is measured since the last refresh.
     pub(crate) system: Arc<Mutex<System>>,
+    pub(crate) runtime: Arc<services::Runtime>,
+    pub(crate) tickets: Arc<terminal::Tickets>,
 }
 
 impl AppState {
@@ -37,6 +42,8 @@ impl AppState {
             db,
             passwords: auth::Passwords::new().map_err(|error| error.to_string())?,
             system: Arc::new(Mutex::new(system)),
+            runtime: Arc::default(),
+            tickets: Arc::default(),
         })
     }
 }
@@ -48,7 +55,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/setup", post(users::setup))
         .route("/api/signup", post(users::sign_up))
         .route("/api/login", post(auth::login))
-        .route("/api/logout", post(auth::logout));
+        .route("/api/logout", post(auth::logout))
+        // Checks its own single-use ticket, because browsers can't send a login token here.
+        .route("/api/terminal", get(terminal::open));
 
     let admin = Router::new()
         .route("/api/users", get(users::list).post(users::create))
@@ -56,6 +65,17 @@ pub fn router(state: AppState) -> Router {
             "/api/users/{id}",
             patch(users::set_role).delete(users::remove),
         )
+        .route("/api/templates", get(templates::list))
+        .route("/api/services", post(services::create))
+        .route(
+            "/api/services/{id}",
+            get(services::show).delete(services::remove),
+        )
+        .route("/api/services/{id}/start", post(services::start))
+        .route("/api/services/{id}/stop", post(services::stop))
+        .route("/api/services/{id}/restart", post(services::restart))
+        .route("/api/services/{id}/logs", get(services::logs))
+        .route("/api/services/{id}/terminal", post(terminal::ticket))
         .route("/api/settings", get(mail::show))
         .route("/api/settings/signup", put(mail::set_signup))
         .route("/api/settings/smtp", put(mail::set_smtp))
@@ -64,8 +84,7 @@ pub fn router(state: AppState) -> Router {
 
     let panel = Router::new()
         .route("/api/server", get(server::show))
-        .route("/api/apps", get(apps::list).post(apps::create))
-        .route("/api/apps/{id}", delete(apps::remove))
+        .route("/api/services", get(services::list))
         .merge(admin)
         .route_layer(middleware::from_fn(auth::require_confirmed));
 

@@ -1,9 +1,36 @@
-export type App = {
+export type ServiceStatus =
+  | "running"
+  | "starting"
+  | "stopping"
+  | "removing"
+  | "stopped"
+  | "crashing"
+  | "failed"
+  | "unknown"
+
+export type Service = {
   id: number
   name: string
+  template: string
   image: string
   port: number
+  public_port: number | null
   created_at: number
+  status: ServiceStatus
+  error?: string
+}
+
+export type ServiceDetails = Service & {
+  connection: { label: string; value: string; secret: boolean }[]
+}
+
+export type Template = {
+  id: string
+  name: string
+  description: string
+  kind: "database" | "app"
+  image: string
+  port: number
 }
 
 export type Usage = { used: number; total: number }

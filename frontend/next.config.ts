@@ -5,6 +5,13 @@ const nextConfig: NextConfig = {
   agentRules: false,
   // The Docker build sets this to get a small self-contained server.
   output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
+  // Lets the browser's terminal reach the backend. The backend checks who is allowed in.
+  rewrites: async () => [
+    {
+      source: "/terminal",
+      destination: `${process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"}/api/terminal`,
+    },
+  ],
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

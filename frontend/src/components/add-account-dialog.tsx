@@ -27,7 +27,8 @@ export function AddAccountDialog() {
         <DialogHeader>
           <DialogTitle className="text-lg font-bold">Add account</DialogTitle>
           <DialogDescription>
-            Every account can manage apps and see the server.
+            Every account can see which services are running and how busy the
+            server is.
           </DialogDescription>
         </DialogHeader>
         <ActionForm
@@ -41,7 +42,7 @@ export function AddAccountDialog() {
             name="is_admin"
             value="on"
             label="Admin"
-            hint="Can also manage accounts and panel settings"
+            hint="Can also manage services, accounts and panel settings"
           />
         </ActionForm>
       </DialogContent>

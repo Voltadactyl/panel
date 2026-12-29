@@ -91,6 +91,43 @@ export function Field({
   )
 }
 
+/** Like {@link Field}, for several lines of text. */
+export function TextField({
+  label,
+  name,
+  hint,
+  ...props
+}: React.ComponentProps<"textarea"> & {
+  label: string
+  name: string
+  hint?: string
+}) {
+  const id = useId()
+  const values = useContext(FormValues)
+
+  return (
+    <div className="grid content-start gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <textarea
+        id={id}
+        name={name}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        defaultValue={values?.[name]}
+        autoCapitalize="none"
+        autoComplete="off"
+        spellCheck={false}
+        className="w-full rounded-lg border border-input bg-transparent px-2.5 py-1.5 text-base outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm"
+        {...props}
+      />
+      {hint && (
+        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /** A checkbox or radio button with an explanation. */
 export function Choice({
   type,

@@ -28,7 +28,7 @@ In another terminal, start the frontend on port 3000:
 cd frontend && pnpm install && pnpm dev
 ```
 
-`cargo test` needs the same `DATABASE_URL`. It creates a separate database for each test.
+`cargo test` needs the same `DATABASE_URL`, and it needs Docker. It creates a separate database for each test and briefly runs a real service.
 
 ## First-time setup
 
@@ -42,6 +42,16 @@ The first time you open the panel, it guides you through setup:
 Do this right after deploying, because until then anyone who opens the panel can.
 
 The mail server password is stored unencrypted in Postgres, because the panel needs it to send email. Use one made only for this panel, such as an app password.
+
+## Services
+
+Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Uptime Kuma, n8n or any Docker image. Open a service to use its terminal, see its connection details and logs, or stop it.
+
+- **Between services:** they share a private network and connect using each other's names.
+- **From outside:** a service is private unless you give it a public port. That port is open to the whole internet, without HTTPS.
+- **Data:** removing a service permanently deletes its data. The panel doesn't make backups.
+
+The panel controls Docker through `/var/run/docker.sock`, so **an admin account has full control over the server**. Only make people you trust with that admins. Service passwords are stored unencrypted in the panel's database.
 
 ## Deploy on Dokploy
 
