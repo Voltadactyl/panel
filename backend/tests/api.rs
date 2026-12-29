@@ -692,6 +692,34 @@ async fn a_service_runs_from_start_to_removal(db: PgPool) {
     TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     assert!(run("valkey-cli get fruit").await.contains("mango"));
 
+    // Limits apply to the running container, and bad ones change nothing.
+    let settings = format!("{uri}/settings");
+    let limits = json!({ "memory_mb": 128, "cpus": 0.5 });
+    let (status, _) = admin.put(&settings, limits).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let service = wait_until_ready(&admin, &uri).await;
+    assert_eq!(service["memory_mb"], 128);
+    assert_eq!(service["cpus"], 0.5);
+    // The first of each pair is where newer kernels keep it.
+    let output = run(
+        "cd /sys/fs/cgroup; cat memory.max || cat memory/memory.limit_in_bytes; \
+         cat cpu.max || cat cpu/cpu.cfs_quota_us",
+    )
+    .await;
+    assert!(output.contains("134217728"), "{output}");
+    assert!(output.contains("\n50000"), "{output}");
+    assert!(run("valkey-cli get fruit").await.contains("mango"));
+    for (limits, expected) in [
+        (json!({ "memory_mb": 1 }), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!({ "cpus": 0.0 }), StatusCode::UNPROCESSABLE_ENTITY),
+        // More than the server has.
+        (json!({ "cpus": 1000 }), StatusCode::BAD_GATEWAY),
+    ] {
+        assert_eq!(admin.put(&settings, limits).await.0, expected);
+    }
+    let service = wait_until_ready(&admin, &uri).await;
+    assert_eq!(service["cpus"], 0.5);
+
     let (status, _) = admin.post(&format!("{uri}/stop"), json!({})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     wait_for(&admin, &uri, "stopped").await;

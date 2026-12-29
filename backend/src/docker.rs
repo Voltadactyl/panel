@@ -35,6 +35,15 @@ pub struct Spec {
     pub env: Vec<String>,
     pub command: Option<Vec<String>>,
     pub data: Option<&'static str>,
+    pub limits: Limits,
+}
+
+/// How much of the server a service may use.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub memory_mb: Option<i32>,
+    /// Thousandths of a CPU core.
+    pub cpu_millis: Option<i32>,
 }
 
 pub async fn connect() -> Result<Docker, Error> {
@@ -204,6 +213,7 @@ async fn create(
         labels.extend(proxy_labels(&spec.container, domain, spec.port));
     }
     let port = format!("{}/tcp", spec.port);
+    let memory = spec.limits.memory_mb.map(|mb| i64::from(mb) * 1024 * 1024);
     let body = ContainerCreateBody {
         image: Some(image),
         env: Some(spec.env),
@@ -234,6 +244,13 @@ async fn create(
                     })
                     .collect(),
             ),
+            memory,
+            // The same number, so that it can't use swap on top.
+            memory_swap: memory,
+            nano_cpus: spec
+                .limits
+                .cpu_millis
+                .map(|millis| i64::from(millis) * 1_000_000),
             // Keeps a chatty service from filling the disk.
             log_config: Some(HostConfigLogConfig {
                 typ: Some("json-file".into()),

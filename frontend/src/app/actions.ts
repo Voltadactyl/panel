@@ -68,6 +68,24 @@ async function readAccess(
   return { public_port, domain }
 }
 
+function readLimits(values: Record<string, string>) {
+  const number = (text?: string) => (text ? Number(text) : null)
+  return {
+    memory_mb: number(values.memory_mb),
+    cpus: number(values.cpus),
+  }
+}
+
+export async function saveSettings(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const values = read(form)
+  const body = { variables: values.variables, ...readLimits(values) }
+  const path = `/services/${Number(id)}/settings`
+  return finish(await authedApi(path, { method: "PUT", body }), values)
+}
+
 export async function saveAccess(
   id: number,
   form: FormData
@@ -96,6 +114,7 @@ export async function addService(
       port,
       node_id: values.node_id ? Number(values.node_id) : undefined,
       ...access,
+      ...readLimits(values),
     },
   })
   if (!result.ok) return failed(result.error, values)

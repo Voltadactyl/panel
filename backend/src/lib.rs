@@ -92,6 +92,7 @@ pub fn router(state: AppState) -> Router {
             get(services::show).delete(services::remove),
         )
         .route("/api/services/{id}/access", put(services::set_access))
+        .route("/api/services/{id}/settings", put(services::set_settings))
         .route("/api/services/{id}/start", post(services::start))
         .route("/api/services/{id}/stop", post(services::stop))
         .route("/api/services/{id}/restart", post(services::restart))

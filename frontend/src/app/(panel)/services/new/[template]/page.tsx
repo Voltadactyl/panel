@@ -5,7 +5,8 @@ import { Suspense } from "react"
 
 import { addService } from "@/app/actions"
 import { AccessFields } from "@/components/access-fields"
-import { ActionForm, Field, TextField } from "@/components/action-form"
+import { ActionForm, Field } from "@/components/action-form"
+import { LimitFields, VariablesField } from "@/components/settings-fields"
 import { LoadError } from "@/components/load-error"
 import type { Allocation, Node, Template } from "@/lib/api"
 import { authedApi } from "@/lib/session"
@@ -73,6 +74,7 @@ async function Content({ params }: Props) {
           nodes={nodes.data}
           allocations={allocations.data}
         />
+        <LimitFields />
       </ActionForm>
     </div>
   )
@@ -100,13 +102,7 @@ function CustomFields() {
         placeholder="80"
         className="w-32"
       />
-      <TextField
-        label="Environment variables (optional)"
-        name="variables"
-        rows={4}
-        placeholder={"NAME=value"}
-        hint="One per line"
-      />
+      <VariablesField />
     </>
   )
 }

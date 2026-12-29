@@ -6,6 +6,7 @@ import {
   removeService,
   restartService,
   saveAccess,
+  saveSettings,
   startService,
   stopService,
 } from "@/app/actions"
@@ -17,6 +18,7 @@ import { Copyable } from "@/components/copyable"
 import { LoadError } from "@/components/load-error"
 import { Logs } from "@/components/logs"
 import { RemoveButton } from "@/components/remove-button"
+import { LimitFields, VariablesField } from "@/components/settings-fields"
 import { ServiceStatus } from "@/components/service-status"
 import { Terminal } from "@/components/terminal"
 import type { Allocation, ServiceDetails } from "@/lib/api"
@@ -154,8 +156,6 @@ async function Content({ params }: Props) {
             {service.can_have_domain
               ? "How people reach this service. Saving restarts it."
               : "How to reach this database from outside the server. Saving restarts it."}
-            {service.template === "custom" &&
-              " Only files in the image's data volumes are kept."}
           </p>
           <ActionForm
             action={saveAccess.bind(null, id)}
@@ -170,6 +170,26 @@ async function Content({ params }: Props) {
               node={service.node_id}
               allocations={allocations.ok ? allocations.data : []}
             />
+          </ActionForm>
+        </section>
+
+        <section>
+          <h2 className="text-xl font-bold">Settings</h2>
+          <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+            Saving restarts the service.
+            {service.variables !== null &&
+              " Only files in the image's data volumes are kept."}
+          </p>
+          <ActionForm
+            action={saveSettings.bind(null, id)}
+            submitLabel="Save and restart"
+            savedMessage="Saved"
+            className="max-w-md"
+          >
+            {service.variables !== null && (
+              <VariablesField defaultValue={service.variables} />
+            )}
+            <LimitFields memory={service.memory_mb} cpus={service.cpus} />
           </ActionForm>
         </section>
 

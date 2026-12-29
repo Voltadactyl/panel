@@ -26,6 +26,10 @@ export type Service = {
 export type ServiceDetails = Service & {
   node_id: number
   node_host: string | null
+  memory_mb: number | null
+  cpus: number | null
+  /** The environment as NAME=value lines, if you can choose it. */
+  variables: string | null
   can_have_domain: boolean
   connection: { label: string; value: string; secret: boolean }[]
 }

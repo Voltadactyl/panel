@@ -96,11 +96,13 @@ export function TextField({
   label,
   name,
   hint,
+  defaultValue,
   ...props
 }: React.ComponentProps<"textarea"> & {
   label: string
   name: string
   hint?: string
+  defaultValue?: string
 }) {
   const id = useId()
   const values = useContext(FormValues)
@@ -112,7 +114,7 @@ export function TextField({
         id={id}
         name={name}
         aria-describedby={hint ? `${id}-hint` : undefined}
-        defaultValue={values?.[name]}
+        defaultValue={values?.[name] ?? defaultValue}
         autoCapitalize="none"
         autoComplete="off"
         spellCheck={false}

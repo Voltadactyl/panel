@@ -81,7 +81,8 @@ impl Drop for Claim {
 }
 
 const COLUMNS: &str = "id, name, template, image, port, public_port, domain, env, container,
-                       node_id, (SELECT name FROM nodes WHERE nodes.id = node_id) AS node_name,
+                       memory_mb, cpu_millis, node_id,
+                       (SELECT name FROM nodes WHERE nodes.id = node_id) AS node_name,
                        (SELECT host FROM nodes WHERE nodes.id = node_id) AS node_host,
                        extract(epoch FROM created_at)::bigint AS created_at";
 
@@ -96,6 +97,8 @@ struct Row {
     domain: Option<String>,
     env: Jsonb<Env>,
     container: String,
+    memory_mb: Option<i32>,
+    cpu_millis: Option<i32>,
     node_id: i64,
     node_name: String,
     node_host: Option<String>,
@@ -123,6 +126,10 @@ impl Row {
             port: self.port,
             public_port: self.public_port,
             domain: self.domain,
+            limits: docker::Limits {
+                memory_mb: self.memory_mb,
+                cpu_millis: self.cpu_millis,
+            },
         }
     }
 
@@ -182,6 +189,10 @@ pub struct ServiceDetails {
     /// The address of the node, unless it's the panel's own server.
     node_host: Option<String>,
     connection: Vec<Detail>,
+    memory_mb: Option<i32>,
+    cpus: Option<f64>,
+    /// The environment as NAME=value lines, if it's not up to the template.
+    variables: Option<String>,
     /// Databases don't speak HTTP, so they can't have a domain.
     can_have_domain: bool,
 }
@@ -247,12 +258,18 @@ pub async fn show(
     let can_have_domain = can_have_domain(&row.template);
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
     let states = states(&state, row.node_id).await;
+    let variables = (row.template == "custom").then(|| write_variables(&row.env));
+    let memory_mb = row.memory_mb;
+    let cpus = row.cpu_millis.map(|millis| f64::from(millis) / 1000.0);
     let (node_id, node_host) = (row.node_id, row.node_host.clone());
     Ok(Json(ServiceDetails {
         service: row.describe(&state.runtime, states.as_ref()),
         node_id,
         node_host,
         connection,
+        memory_mb,
+        cpus,
+        variables,
         can_have_domain,
     }))
 }
@@ -348,6 +365,34 @@ fn taken(error: sqlx::Error) -> ApiError {
     ApiError::unique(error, message)
 }
 
+/// How much of its node a service may use.
+#[derive(Deserialize)]
+pub struct Limits {
+    memory_mb: Option<i32>,
+    cpus: Option<f64>,
+}
+
+impl Limits {
+    /// The memory in MB and thousandths of CPU cores to save.
+    fn check(&self) -> Result<(Option<i32>, Option<i32>), ApiError> {
+        if self
+            .memory_mb
+            .is_some_and(|mb| !(64..=16 * 1024 * 1024).contains(&mb))
+        {
+            return Err(ApiError::Invalid("Use a memory limit of at least 64 MB."));
+        }
+        if self
+            .cpus
+            .is_some_and(|cpus| !(0.1..=1024.0).contains(&cpus))
+        {
+            return Err(ApiError::Invalid("Use a CPU limit of at least 0.1 cores."));
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "checked above")]
+        let millis = self.cpus.map(|cpus| (cpus * 1000.0).round() as i32);
+        Ok((self.memory_mb, millis))
+    }
+}
+
 #[derive(Deserialize)]
 pub struct NewService {
     name: String,
@@ -357,6 +402,8 @@ pub struct NewService {
     node_id: Option<i64>,
     #[serde(flatten)]
     access: Access,
+    #[serde(flatten)]
+    limits: Limits,
     #[serde(default)]
     image: String,
     #[serde(default)]
@@ -405,6 +452,14 @@ impl NewService {
     }
 }
 
+fn write_variables(env: &Env) -> String {
+    let lines: Vec<_> = env
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    lines.join("\n")
+}
+
 fn read_variables(text: &str) -> Result<Env, ApiError> {
     text.lines()
         .map(str::trim)
@@ -431,13 +486,15 @@ pub async fn create(
     Json(new): Json<NewService>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
     let (image, port, env) = new.settings()?;
+    let (memory_mb, cpu_millis) = new.limits.check()?;
     let node = new.node_id.unwrap_or(state.nodes.local);
     let (public_port, domain) = new.access.check(&state, &new.template, node).await?;
     state.nodes.docker(node).await?;
     let container = format!("voltadactyl-{}-{}", new.name, random_hex(4)?);
     let query = format!(
-        "INSERT INTO services (name, template, image, port, public_port, domain, env, container, node_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {COLUMNS}"
+        "INSERT INTO services (name, template, image, port, public_port, domain, env, container, node_id,
+                               memory_mb, cpu_millis)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING {COLUMNS}"
     );
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(new.name)
@@ -449,6 +506,8 @@ pub async fn create(
         .bind(Jsonb(env))
         .bind(container)
         .bind(node)
+        .bind(memory_mb)
+        .bind(cpu_millis)
         .fetch_one(&state.db)
         .await
         .map_err(taken)?;
@@ -495,22 +554,72 @@ pub async fn set_access(
     if (public_port, &domain) == (row.public_port, &row.domain) {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let docker = state.nodes.docker(row.node_id).await?;
+    change(state, id, move |row| {
+        row.public_port = public_port;
+        row.domain = domain;
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct Settings {
+    #[serde(flatten)]
+    limits: Limits,
+    /// Replaces all variables, for services that let you choose them.
+    variables: Option<String>,
+}
+
+/// Changes the limits and environment, which replaces the container.
+pub async fn set_settings(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(new): Json<Settings>,
+) -> Result<StatusCode, ApiError> {
+    let row = find(&state, id).await?;
+    let (memory_mb, cpu_millis) = new.limits.check()?;
+    let env = match &new.variables {
+        Some(text) if row.template == "custom" => read_variables(text)?,
+        _ => row.env.0.clone(),
+    };
+    if (memory_mb, cpu_millis, &env) == (row.memory_mb, row.cpu_millis, &row.env.0) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    change(state, id, move |row| {
+        row.memory_mb = memory_mb;
+        row.cpu_millis = cpu_millis;
+        row.env.0 = env;
+    })
+    .await
+}
+
+/// Saves new settings for a service once its container runs with them.
+async fn change(
+    state: AppState,
+    id: i64,
+    edit: impl FnOnce(&mut Row) + Send + 'static,
+) -> Result<StatusCode, ApiError> {
     let claim = state.runtime.claim(id, "starting")?;
     // A task of its own, so that a closed browser tab can't stop it halfway.
     let work = async move {
         let _claim = claim;
+        let mut row = find(&state, id).await?;
+        let docker = state.nodes.docker(row.node_id).await?;
+        edit(&mut row);
         let mut transaction = state.db.begin().await?;
-        let query = format!(
-            "UPDATE services SET public_port = $2, domain = $3 WHERE id = $1 RETURNING {COLUMNS}"
-        );
-        let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
-            .bind(id)
-            .bind(public_port)
-            .bind(domain)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(taken)?;
+        sqlx::query(
+            "UPDATE services SET public_port = $2, domain = $3, env = $4, memory_mb = $5,
+                                 cpu_millis = $6
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(row.public_port)
+        .bind(&row.domain)
+        .bind(&row.env)
+        .bind(row.memory_mb)
+        .bind(row.cpu_millis)
+        .execute(&mut *transaction)
+        .await
+        .map_err(taken)?;
         // Only saved once the new container runs, because a failure brings back the old one.
         docker::replace(&docker, row.spec())
             .await
