@@ -936,9 +936,19 @@ async fn services_can_be_suspended_and_reinstalled(db: PgPool) {
     let id = &created["id"];
     let uri = format!("/api/services/{id}");
     let act = async |action: &str| admin.post(&format!("{uri}/{action}"), json!({})).await.0;
-    wait_until_ready(&admin, &uri).await;
-    let password = admin.get(&uri).await.1["connection"][2]["value"].clone();
+    let service = wait_until_ready(&admin, &uri).await;
+    let password = &service["connection"][2]["value"];
     run_in(&db, id, "valkey-cli set fruit mango; valkey-cli save").await;
+
+    // It's already on the only node.
+    for (node, expected) in [
+        (service["node_id"].clone(), StatusCode::CONFLICT),
+        (json!(99), StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let to = json!({ "node_id": node });
+        let (status, _) = admin.post(&format!("{uri}/move"), to).await;
+        assert_eq!(status, expected);
+    }
 
     assert_eq!(act("suspend").await, StatusCode::NO_CONTENT);
     assert_eq!(admin.get(&uri).await.1["status"], "suspended");
@@ -959,9 +969,9 @@ async fn services_can_be_suspended_and_reinstalled(db: PgPool) {
     assert_eq!(run_in(&db, id, get).await.trim(), "mango");
 
     assert_eq!(act("reinstall").await, StatusCode::ACCEPTED);
-    let service = wait_until_ready(&admin, &uri).await;
-    assert_eq!(service["memory_mb"], 200);
-    assert_eq!(service["connection"][2]["value"], password);
+    let fresh = wait_until_ready(&admin, &uri).await;
+    assert_eq!(fresh["memory_mb"], 200);
+    assert_eq!(&fresh["connection"][2]["value"], password);
     assert_eq!(run_in(&db, id, get).await.trim(), "");
     remove(&admin, &uri).await;
 }

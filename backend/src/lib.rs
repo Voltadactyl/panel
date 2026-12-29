@@ -124,6 +124,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/services/{id}/deploy", post(services::deploy))
         .route("/api/services/{id}/start", post(services::start))
         .route("/api/services/{id}/reinstall", post(services::reinstall))
+        .route("/api/services/{id}/move", post(services::move_to))
         .route("/api/services/{id}/suspend", post(services::suspend))
         .route("/api/services/{id}/unsuspend", post(services::unsuspend))
         .route("/api/services/{id}/stop", post(services::stop))

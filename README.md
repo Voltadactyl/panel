@@ -77,6 +77,7 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 | `GET /api/services/{id}` | Shows one, including its passwords |
 | `POST /api/services` | Adds one, such as `{"name": "cache", "template": "valkey", "memory_mb": 256}` |
 | `POST /api/services/{id}/start` | Also `stop`, `restart`, `suspend`, `unsuspend`, `reinstall` and `deploy` |
+| `POST /api/services/{id}/move` | Moves it, such as `{"node_id": 2, "public_port": 25565}` |
 | `PUT /api/services/{id}/settings` | Sets its limits, such as `{"memory_mb": 512, "cpus": 1, "disk_mb": 2000}`. Limits you leave out are removed. |
 | `DELETE /api/services/{id}` | Removes it with all of its data |
 | `GET /api/templates` | Lists what you can add |
@@ -91,6 +92,7 @@ Nodes are the servers your services run on. The panel's own server is the first 
 
 - **Access:** the panel logs in with its own SSH key, which can only be used for forwarding connections, not for a shell. Access to Docker still means full control over that server. The key is stored unencrypted in the panel's database.
 - **Identity:** the panel remembers a server's identity when you add it, and refuses to connect if that changes.
+- **Moving:** a service can move to another node with its data. It's stopped while its data is copied through the panel, and the old copy is only deleted once the new one runs. If it has a domain, point that to the new server afterwards.
 - **Allocations:** the ports on a node that services can open to the internet. Open a node to add them, as single ports or ranges. A service can then use a free one as its public port.
 - **When a node is offline:** its services keep running, and the panel reconnects by itself.
 

@@ -193,6 +193,19 @@ export async function unsuspendService(id: number): Promise<FormState> {
   return act(id, "unsuspend")
 }
 
+export async function moveService(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const values = read(form)
+  const body = {
+    node_id: Number(values.node_id),
+    public_port: values.public_port ? readPort(values.public_port) : null,
+  }
+  const path = `/services/${Number(id)}/move`
+  return finish(await authedApi(path, { method: "POST", body }), values)
+}
+
 export async function removeService(id: number): Promise<FormState> {
   const result = await authedApi(`/services/${Number(id)}`, {
     method: "DELETE",

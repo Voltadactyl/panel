@@ -4,6 +4,7 @@ export type ServiceStatus =
   | "starting"
   | "stopping"
   | "removing"
+  | "moving"
   | "reinstalling"
   | "suspended"
   | "stopped"
@@ -39,6 +40,8 @@ export type ServiceDetails = Service & {
   source: Source | null
   /** Why the panel can't look for new commits. */
   check_error: string | null
+  /** Why moving it to another node failed. */
+  move_error: string | null
   /** What was chosen for a game. */
   settings: Record<string, string>
   can_have_domain: boolean

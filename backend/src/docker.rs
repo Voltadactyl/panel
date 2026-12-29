@@ -1,28 +1,35 @@
 use std::{
     collections::{HashMap, HashSet},
     io,
+    pin::pin,
     time::Duration,
 };
 
+use axum::body::Bytes;
 use bollard::{
     Docker, body_try_stream,
     errors::Error,
     models::{
         BuildInfoAux, ContainerCreateBody, ContainerInspectResponse, ContainerStateStatusEnum,
-        EndpointSettings, HostConfig, HostConfigLogConfig, Mount, MountType, NetworkConnectRequest,
-        NetworkCreateRequest, NetworkingConfig, PortBinding, RestartPolicy, RestartPolicyNameEnum,
+        EndpointSettings, HostConfig, HostConfigLogConfig, Mount, MountType, MountVolumeOptions,
+        NetworkConnectRequest, NetworkCreateRequest, NetworkingConfig, PortBinding, RestartPolicy,
+        RestartPolicyNameEnum,
     },
     query_parameters::{
-        BuildImageOptionsBuilder, BuilderVersion, CreateContainerOptionsBuilder,
-        CreateImageOptionsBuilder, InspectContainerOptions, InspectImageOptions,
-        InspectNetworkOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
-        RemoveContainerOptionsBuilder, RemoveImageOptions, RemoveVolumeOptionsBuilder,
-        RenameContainerOptionsBuilder, StartContainerOptions, StopContainerOptions,
+        BuildImageOptionsBuilder, BuilderVersion, ContainerArchiveInfoOptionsBuilder,
+        CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
+        DownloadFromContainerOptionsBuilder, ExportImageOptions, ImportImageOptions,
+        InspectContainerOptions, InspectImageOptions, InspectNetworkOptions,
+        ListContainersOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+        RemoveImageOptions, RemoveVolumeOptionsBuilder, RenameContainerOptionsBuilder,
+        StartContainerOptions, StopContainerOptions, UploadToContainerOptionsBuilder,
     },
 };
-use futures_util::{Stream, StreamExt, TryStreamExt};
-
-use tokio::time::sleep;
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use tokio::{
+    sync::mpsc::{Sender, channel},
+    time::sleep,
+};
 
 /// Services share this network, so they can reach each other by name.
 const NETWORK: &str = "voltadactyl";
@@ -121,7 +128,8 @@ pub async fn start(docker: &Docker, spec: Spec) -> Result<(), Error> {
         let volumes = spec
             .data
             .map(|target| (container.clone(), target.to_owned()));
-        create(docker, spec, image, volumes.into_iter().collect(), false).await?;
+        let volumes = volumes.into_iter().map(|volume| (volume, false));
+        create(docker, spec, image, volumes.collect(), false).await?;
     }
     docker
         .start_container(&container, None::<StartContainerOptions>)
@@ -221,7 +229,8 @@ async fn swap(docker: &Docker, spec: Spec, image: Option<String>) -> Result<(), 
     rename(docker, &container, &previous).await?;
 
     let start = async {
-        create(docker, spec, image, volumes(&old), was_stopped).await?;
+        let volumes = volumes(&old).into_iter().map(|volume| (volume, false));
+        create(docker, spec, image, volumes.collect(), was_stopped).await?;
         if !was_stopped {
             docker
                 .start_container(&container, None::<StartContainerOptions>)
@@ -246,6 +255,157 @@ async fn swap(docker: &Docker, spec: Spec, image: Option<String>) -> Result<(), 
     remove_container(docker, &previous).await
 }
 
+/// How long copying something large to another server may take.
+const COPY_TIME: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// Copies a service with its data to another server and runs it there. Then `save` makes the
+/// move final, and only after that the old one is deleted.
+///
+/// If anything fails before that, the old one runs again.
+pub async fn transfer(
+    from: &Docker,
+    to: &Docker,
+    spec: Spec,
+    save: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let explain = |error: Error| explain(&error);
+    let container = spec.container.clone();
+    let Some(old) = inspect(from, &container).await.map_err(explain)? else {
+        return save.await;
+    };
+    let status = old.state.as_ref().and_then(|state| state.status);
+    let was_running = matches!(
+        status,
+        Some(ContainerStateStatusEnum::RUNNING | ContainerStateStatusEnum::RESTARTING)
+    );
+    let to = &to.clone().with_timeout(COPY_TIME);
+    let built_image = spec.is_built.then(|| spec.image.clone());
+
+    let copy = async {
+        // Only there if an earlier move was cut short, because this name is unique.
+        remove(to, &container).await?;
+        let image = with_tag(&spec.image);
+        if spec.is_built {
+            copy_image(from, to, &image).await?;
+        } else {
+            pull(to, &image).await?;
+        }
+        stop(from, &container).await?;
+        let volumes = volumes(&old);
+        let mounts = volumes.iter().map(|volume| (volume.clone(), true));
+        create(to, spec, image, mounts.collect(), !was_running).await?;
+        for (_, folder) in volumes {
+            copy_folder(from, to, &container, &folder).await?;
+        }
+        if was_running {
+            to.start_container(&container, None::<StartContainerOptions>)
+                .await?;
+            watch(to, &container).await?;
+        }
+        Ok(())
+    };
+    let result = match copy.await {
+        Ok(()) => save.await,
+        Err(error) => Err(explain(error)),
+    };
+    if let Err(reason) = result {
+        if let Err(error) = remove(to, &container).await {
+            tracing::warn!(%error, container, "couldn't clean up after a failed move");
+        }
+        if let Some(image) = built_image {
+            remove_image(to, &image).await;
+        }
+        if was_running {
+            from.start_container(&container, None::<StartContainerOptions>)
+                .await
+                .map_err(explain)?;
+        }
+        return Err(reason);
+    }
+    // It already runs on the other server, so this can't undo the move.
+    if let Err(error) = remove(from, &container).await {
+        tracing::error!(%error, container, "couldn't delete a service that was moved");
+    }
+    if let Some(image) = built_image {
+        remove_image(from, &image).await;
+    }
+    Ok(())
+}
+
+async fn copy_image(from: &Docker, to: &Docker, image: &str) -> Result<(), Error> {
+    let (from, name) = (from.clone(), image.to_owned());
+    let file = pipe(move |pipe| async move {
+        let options = None::<ExportImageOptions>;
+        forward(from.export_image(&name, options), pipe).await;
+    });
+    let options = ImportImageOptions::default();
+    let mut progress = to
+        .import_image(options, body_try_stream(file), None)
+        .boxed();
+    while let Some(info) = progress.next().await {
+        if let Some(message) = info?.error_detail.and_then(|error| error.message) {
+            return Err(Error::DockerStreamError { error: message });
+        }
+    }
+    Ok(())
+}
+
+/// Copies a folder between the containers with this name on two servers.
+async fn copy_folder(
+    from: &Docker,
+    to: &Docker,
+    container: &str,
+    folder: &str,
+) -> Result<(), Error> {
+    let options = ContainerArchiveInfoOptionsBuilder::new()
+        .path(folder)
+        .build();
+    let info = from.get_container_archive_info(container, Some(options));
+    // Copying a link wouldn't copy what's in the folder it leads to.
+    let target = info.await?.link_target;
+    let folder = if target.is_empty() { folder } else { &target };
+    let folder = folder.trim_end_matches('/');
+
+    let options = DownloadFromContainerOptionsBuilder::new()
+        .path(folder)
+        .build();
+    let (from, name) = (from.clone(), container.to_owned());
+    let files = pipe(move |pipe| async move {
+        forward(from.download_from_container(&name, Some(options)), pipe).await;
+    });
+    // The files are in a folder with the same name, which also carries that folder's owner.
+    let parent = match folder.rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => parent,
+        _ => "/",
+    };
+    let options = UploadToContainerOptionsBuilder::new().path(parent).build();
+    to.upload_to_container(container, Some(options), body_try_stream(files))
+        .await
+}
+
+type Pipe = Sender<Result<Bytes, io::Error>>;
+
+/// Runs a download on its own, so that an upload can take its output.
+fn pipe<F: Future<Output = ()> + Send + 'static>(
+    download: impl FnOnce(Pipe) -> F,
+) -> impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static {
+    let (sender, receiver) = channel(16);
+    tokio::spawn(download(sender));
+    stream::unfold(receiver, async |mut receiver| {
+        Some((receiver.recv().await?, receiver))
+    })
+}
+
+async fn forward(chunks: impl Stream<Item = Result<Bytes, Error>>, pipe: Pipe) {
+    let mut chunks = pin!(chunks);
+    while let Some(chunk) = chunks.next().await {
+        // The upload has failed if nobody is listening anymore.
+        if pipe.send(chunk.map_err(io::Error::other)).await.is_err() {
+            break;
+        }
+    }
+}
+
 /// Fails if a container stops within a few seconds, with the last lines it wrote.
 async fn watch(docker: &Docker, container: &str) -> Result<(), Error> {
     for _ in 0..10 {
@@ -259,18 +419,20 @@ async fn watch(docker: &Docker, container: &str) -> Result<(), Error> {
             let lines: Vec<_> = logs.trim().lines().collect();
             let last = lines[lines.len().saturating_sub(5)..].join("\n");
             return Err(Error::DockerStreamError {
-                error: format!("The new version stopped right after it started. {last}"),
+                error: format!("It stopped right after it started. {last}"),
             });
         }
     }
     Ok(())
 }
 
+/// Creates a container with these volumes: a name, where it goes, and whether it stays empty
+/// instead of starting with the image's own files.
 async fn create(
     docker: &Docker,
     spec: Spec,
     image: String,
-    volumes: Vec<(String, String)>,
+    volumes: Vec<((String, String), bool)>,
     stays_stopped: bool,
 ) -> Result<(), Error> {
     let network = NetworkCreateRequest {
@@ -317,10 +479,14 @@ async fn create(
             mounts: Some(
                 volumes
                     .into_iter()
-                    .map(|(name, target)| Mount {
+                    .map(|((name, target), is_empty)| Mount {
                         typ: Some(MountType::VOLUME),
                         source: Some(name),
                         target: Some(target),
+                        volume_options: is_empty.then(|| MountVolumeOptions {
+                            no_copy: Some(true),
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     })
                     .collect(),

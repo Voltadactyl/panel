@@ -3,6 +3,7 @@ import { notFound } from "next/navigation"
 import { Suspense } from "react"
 
 import {
+  moveService,
   reinstallService,
   removeService,
   restartService,
@@ -31,7 +32,13 @@ import {
 } from "@/components/settings-fields"
 import { ServiceStatus } from "@/components/service-status"
 import { Terminal } from "@/components/terminal"
-import type { Allocation, Source, Template, ServiceDetails } from "@/lib/api"
+import type {
+  Allocation,
+  Node,
+  Source,
+  Template,
+  ServiceDetails,
+} from "@/lib/api"
 import { formatDate } from "@/lib/format"
 import { authedApi, serverName } from "@/lib/session"
 
@@ -52,11 +59,12 @@ export default function ServicePage({ params }: Props) {
 async function Content({ params }: Props) {
   const id = Number((await params).id)
   if (!Number.isSafeInteger(id)) notFound()
-  const [result, logs, allocations, templates] = await Promise.all([
+  const [result, logs, allocations, templates, nodes] = await Promise.all([
     authedApi<ServiceDetails>(`/services/${id}`),
     authedApi<{ text: string }>(`/services/${id}/logs`),
     authedApi<Allocation[]>("/allocations"),
     authedApi<Template[]>("/templates"),
+    authedApi<Node[]>("/nodes"),
   ])
   if (!result.ok) {
     if (result.status === 404) notFound()
@@ -67,6 +75,9 @@ async function Content({ params }: Props) {
   const template = templates.ok
     ? templates.data.find(({ id }) => id === service.template)
     : undefined
+  const otherNodes = nodes.ok
+    ? nodes.data.filter(({ id }) => id !== service.node_id)
+    : []
   const isGame = template?.kind === "game"
   const isBehindProxy = service.settings.ONLINE_MODE === "FALSE"
 
@@ -254,6 +265,44 @@ async function Content({ params }: Props) {
             <p className="text-muted-foreground">Nothing logged yet.</p>
           )}
         </section>
+
+        {otherNodes.length > 0 && status !== "moving" && (
+          <section>
+            <h2 className="text-xl font-bold">Move to another node</h2>
+            <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+              Stops the service, copies it with its data and starts it there.
+              The old copy is only deleted once the new one runs. Services on
+              different nodes can&apos;t reach each other by name.
+              {service.domain &&
+                " Point the domain to the new server afterwards."}
+            </p>
+            {service.move_error && (
+              <p
+                role="alert"
+                className="mb-6 border-l-4 border-destructive bg-muted p-4 break-words"
+              >
+                <span className="font-semibold">
+                  Moving it failed, so it stayed here.
+                </span>{" "}
+                {service.move_error}
+              </p>
+            )}
+            <ActionForm
+              action={moveService.bind(null, id)}
+              submitLabel="Move service"
+              className="max-w-md"
+            >
+              <AccessFields
+                withDomain={false}
+                withPort={!isBehindProxy}
+                isMove
+                isGame={isGame}
+                nodes={otherNodes}
+                allocations={allocations.ok ? allocations.data : []}
+              />
+            </ActionForm>
+          </section>
+        )}
 
         <section>
           <h2 className="text-xl font-bold">Manage</h2>

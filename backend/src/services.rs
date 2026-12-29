@@ -25,6 +25,7 @@ use crate::{
     disk, docker,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
+    nodes,
     templates::{self, Detail, Env},
 };
 
@@ -45,6 +46,8 @@ pub struct Runtime {
     build_turn: AsyncMutex<()>,
     /// The disk space that each container uses, in bytes.
     disks: Mutex<HashMap<String, u64>>,
+    /// Why moving a service to another node failed.
+    move_errors: Mutex<HashMap<i64, String>>,
     /// Why the panel couldn't look for new commits.
     check_errors: Mutex<HashMap<i64, String>>,
 }
@@ -71,6 +74,12 @@ impl Runtime {
 
     fn disks(&self) -> MutexGuard<'_, HashMap<String, u64>> {
         self.disks.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn move_errors(&self) -> MutexGuard<'_, HashMap<i64, String>> {
+        self.move_errors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     fn report(&self, id: i64, text: &str) {
@@ -250,7 +259,7 @@ pub struct Service {
     node: Option<String>,
     /// Unix timestamp in seconds.
     created_at: i64,
-    /// building, starting, stopping, removing, running, crashing, stopped, suspended,
+    /// building, starting, moving, reinstalling, stopping, removing, running, crashing, stopped, suspended,
     /// failed or unknown.
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -278,6 +287,8 @@ pub struct ServiceDetails {
     source: Option<Source>,
     /// Why the panel can't look for new commits.
     check_error: Option<String>,
+    /// Why moving it to another node failed.
+    move_error: Option<String>,
     /// Databases and games don't speak HTTP, so they can't have a domain.
     can_have_domain: bool,
 }
@@ -361,6 +372,7 @@ pub async fn show(
         source.log.clone_from(log);
         source.error = None;
     }
+    let move_error = state.runtime.move_errors().get(&id).cloned();
     let check_error = state.runtime.check_errors().get(&id).cloned();
     let can_have_domain = can_have_domain(&row.template);
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
@@ -390,6 +402,7 @@ pub async fn show(
         settings,
         source,
         check_error,
+        move_error,
         can_have_domain,
     }))
 }
@@ -1053,6 +1066,78 @@ pub async fn reinstall(
         if let Err(error) = work.await {
             tracing::error!(%error, id, "couldn't reinstall a service");
             claim.fail(docker::explain(&error));
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+pub struct Move {
+    node_id: i64,
+    /// Ports belong to nodes, so it needs a new one.
+    public_port: Option<u16>,
+}
+
+/// Moves a service with its data to another node.
+pub async fn move_to(
+    State(state): State<AppState>,
+    log: Log,
+    Path(id): Path<i64>,
+    Json(new): Json<Move>,
+) -> Result<StatusCode, ApiError> {
+    let mut row = find(&state, id).await?;
+    if new.node_id == row.node_id {
+        return Err(ApiError::Conflict(
+            "This service already runs on this node.",
+        ));
+    }
+    let from = state.nodes.docker(row.node_id).await?;
+    let to = state.nodes.docker(new.node_id).await?;
+    let access = Access {
+        public_port: new.public_port,
+        domain: row.domain.clone().unwrap_or_default(),
+    };
+    let (public_port, _) = access
+        .check(&state, &row.template, &row.env, new.node_id)
+        .await?;
+    // Checked again when it's saved, but by then a lot of data has been copied.
+    if let Some(port) = public_port {
+        let is_free: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM allocations WHERE node_id = $1 AND port = $2)
+                AND NOT EXISTS (SELECT 1 FROM services WHERE node_id = $1 AND public_port = $2)",
+        )
+        .bind(new.node_id)
+        .bind(port)
+        .fetch_one(&state.db)
+        .await?;
+        if !is_free {
+            return Err(ApiError::Conflict("Choose a free port of the new node."));
+        }
+    }
+    let claim = state.runtime.claim(id, "moving")?;
+    state.runtime.move_errors().remove(&id);
+    let node = nodes::name(&state.db, new.node_id).await?;
+    log.write("Started moving", &format!("{} to {node}", row.name))
+        .await;
+    tokio::spawn(async move {
+        let _claim = claim;
+        row.public_port = public_port;
+        let save = async {
+            let saved =
+                sqlx::query("UPDATE services SET node_id = $2, public_port = $3 WHERE id = $1")
+                    .bind(id)
+                    .bind(new.node_id)
+                    .bind(public_port)
+                    .execute(&state.db)
+                    .await;
+            saved.map(drop).map_err(|error| {
+                tracing::error!(%error, id, "couldn't save a move");
+                "The port or node was changed in the meantime.".to_owned()
+            })
+        };
+        if let Err(reason) = docker::transfer(&from, &to, row.spec(), save).await {
+            tracing::warn!(reason, id, "couldn't move a service");
+            state.runtime.move_errors().insert(id, reason);
         }
     });
     Ok(StatusCode::ACCEPTED)

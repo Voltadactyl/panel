@@ -9,6 +9,8 @@ import type { Allocation, Node } from "@/lib/api"
 /** Where a service runs and how it's reached from outside. */
 export function AccessFields({
   withDomain,
+  withPort = true,
+  isMove = false,
   isGame = false,
   domain,
   publicPort,
@@ -16,6 +18,9 @@ export function AccessFields({
   ...placement
 }: {
   withDomain: boolean
+  withPort?: boolean
+  /** Always shows the node, even if there is only one to move to. */
+  isMove?: boolean
   /** Players need a port, so it can't be left out. */
   isGame?: boolean
   domain?: string | null
@@ -40,7 +45,7 @@ export function AccessFields({
 
   return (
     <>
-      {nodes.length > 1 && (
+      {nodes.length > (isMove ? 0 : 1) && (
         <SelectField
           label="Node"
           name="node_id"
@@ -67,36 +72,38 @@ export function AccessFields({
           hint="Opens the service over HTTPS. First point the domain to the server it runs on, with an A record at your DNS provider."
         />
       )}
-      <SelectField
-        // Every node has its own ports, so start over when it changes.
-        key={chosen}
-        label="Public port"
-        name="public_port"
-        defaultValue={publicPort ? String(publicPort) : ""}
-        hint={
-          <>
-            {isGame
-              ? "Players connect to this port."
-              : withDomain
-                ? "Also opens this port to the whole internet, without HTTPS. You don't need it if you use a domain."
-                : "Opens this port to the whole internet, unencrypted."}{" "}
-            {ports.length === 0 && "This node has no free ports. "}
-            {chosen !== undefined && (
-              <Link
-                href={`/nodes/${chosen}`}
-                className="font-medium underline underline-offset-4"
-              >
-                Add ports
-              </Link>
-            )}
-          </>
-        }
-      >
-        {(!isGame || ports.length === 0) && <option value="">None</option>}
-        {ports.map((port) => (
-          <option key={port}>{port}</option>
-        ))}
-      </SelectField>
+      {withPort && (
+        <SelectField
+          // Every node has its own ports, so start over when it changes.
+          key={chosen}
+          label="Public port"
+          name="public_port"
+          defaultValue={publicPort ? String(publicPort) : ""}
+          hint={
+            <>
+              {isGame
+                ? "Players connect to this port."
+                : withDomain
+                  ? "Also opens this port to the whole internet, without HTTPS. You don't need it if you use a domain."
+                  : "Opens this port to the whole internet, unencrypted."}{" "}
+              {ports.length === 0 && "This node has no free ports. "}
+              {chosen !== undefined && (
+                <Link
+                  href={`/nodes/${chosen}`}
+                  className="font-medium underline underline-offset-4"
+                >
+                  Add ports
+                </Link>
+              )}
+            </>
+          }
+        >
+          {(!isGame || ports.length === 0) && <option value="">None</option>}
+          {ports.map((port) => (
+            <option key={port}>{port}</option>
+          ))}
+        </SelectField>
+      )}
     </>
   )
 }
