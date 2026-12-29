@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
-use crate::{AppState, error::ApiError, users};
+use crate::{AppState, error::ApiError, mail, users};
 
 pub const MAX_PASSWORD_BYTES: usize = 512;
 
@@ -60,7 +60,7 @@ impl Passwords {
         .await
     }
 
-    async fn verify(&self, password: String, hash: Option<String>) -> Result<bool, ApiError> {
+    pub async fn verify(&self, password: String, hash: Option<String>) -> Result<bool, ApiError> {
         let decoy = self.decoy.clone();
         self.run(move || {
             let known = hash.is_some();
@@ -80,6 +80,11 @@ impl Passwords {
 pub struct CurrentUser {
     pub id: i64,
     pub username: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub email: Option<String>,
+    pub email_confirmed: bool,
+    pub must_confirm_email: bool,
     pub is_admin: bool,
 }
 
@@ -108,6 +113,31 @@ pub async fn require_login(
     Ok(next.run(request).await)
 }
 
+/// The session token a request was sent with.
+pub struct Token(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Token {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        bearer_token(&parts.headers)
+            .map(|token| Self(token.into()))
+            .ok_or(ApiError::Unauthorized("Log in to continue."))
+    }
+}
+
+/// Rejects accounts that still have to confirm their email. Runs after [`require_login`].
+pub async fn require_confirmed(
+    user: CurrentUser,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if user.must_confirm_email {
+        return Err(ApiError::Unconfirmed);
+    }
+    Ok(next.run(request).await)
+}
+
 /// Rejects accounts that aren't admins. Runs after [`require_login`].
 pub async fn require_admin(
     user: CurrentUser,
@@ -120,7 +150,7 @@ pub async fn require_admin(
     Ok(next.run(request).await)
 }
 
-fn token_hash(token: &str) -> Vec<u8> {
+pub fn token_hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
@@ -137,7 +167,9 @@ async fn find_user(db: &PgPool, headers: &HeaderMap) -> Result<Option<CurrentUse
         return Ok(None);
     };
     let user = sqlx::query_as(
-        "SELECT users.id, users.username, users.is_admin FROM sessions
+        "SELECT users.id, username, first_name, last_name, email, email_confirmed,
+                must_confirm_email, is_admin
+         FROM sessions
          JOIN users ON users.id = sessions.user_id
          WHERE sessions.token_hash = $1 AND sessions.expires_at > now()",
     )
@@ -175,6 +207,8 @@ pub async fn start_session(db: &PgPool, user_id: i64) -> Result<NewSession, ApiE
 #[derive(Serialize)]
 pub struct SessionStatus {
     setup_required: bool,
+    signup_enabled: bool,
+    email_enabled: bool,
     user: Option<CurrentUser>,
 }
 
@@ -182,7 +216,10 @@ pub async fn status(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<SessionStatus>, ApiError> {
+    let available = mail::availability(&state.db).await?;
     Ok(Json(SessionStatus {
+        signup_enabled: available.signup,
+        email_enabled: available.email,
         setup_required: users::setup_required(&state.db).await?,
         user: find_user(&state.db, &headers).await?,
     }))
@@ -190,6 +227,7 @@ pub async fn status(
 
 #[derive(Deserialize)]
 pub struct Credentials {
+    /// A username or an email address. Usernames can't contain an @, so they never clash.
     username: String,
     password: String,
 }
@@ -198,14 +236,14 @@ pub async fn login(
     State(state): State<AppState>,
     Json(credentials): Json<Credentials>,
 ) -> Result<Json<NewSession>, ApiError> {
-    const WRONG: ApiError = ApiError::Unauthorized("Wrong username or password.");
+    const WRONG: ApiError = ApiError::Unauthorized("Wrong username, email or password.");
 
     if credentials.password.len() > MAX_PASSWORD_BYTES {
         return Err(WRONG);
     }
     let found: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1")
-            .bind(credentials.username)
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1 OR email = $1")
+            .bind(credentials.username.trim().to_lowercase())
             .fetch_optional(&state.db)
             .await?;
     let (id, hash) = found.unzip();

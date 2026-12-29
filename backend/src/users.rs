@@ -1,21 +1,31 @@
+use std::mem::take;
+
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{PgExecutor, PgPool, PgTransaction};
+use sqlx::{AssertSqlSafe, PgExecutor, PgPool, PgTransaction};
 
 use crate::{
-    AppState,
+    AppState, account,
     auth::{self, CurrentUser, NewSession},
     error::ApiError,
+    mail,
 };
+
+const COLUMNS: &str = "id, username, first_name, last_name, email, email_confirmed, is_admin, \
+     extract(epoch FROM created_at)::bigint AS created_at";
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct User {
     pub id: i64,
     pub username: String,
+    first_name: String,
+    last_name: String,
+    email: Option<String>,
+    email_confirmed: bool,
     is_admin: bool,
     /// Unix timestamp in seconds.
     created_at: i64,
@@ -23,8 +33,12 @@ pub struct User {
 
 #[derive(Deserialize)]
 pub struct NewUser {
+    first_name: String,
+    last_name: String,
+    email: String,
     username: String,
     password: String,
+    /// Only used when an admin adds the account.
     #[serde(default)]
     is_admin: bool,
 }
@@ -34,8 +48,36 @@ pub struct Role {
     is_admin: bool,
 }
 
+/// Trims a name and checks that it's usable.
+pub fn clean_name(name: &str, missing: &'static str) -> Result<String, ApiError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ApiError::Invalid(missing));
+    }
+    if name.chars().count() > 60 || name.chars().any(char::is_control) {
+        return Err(ApiError::Invalid("Use at most 60 characters for a name."));
+    }
+    Ok(name.into())
+}
+
+pub fn validate_password(password: &str) -> Result<(), ApiError> {
+    if password.chars().count() < 12 {
+        return Err(ApiError::Invalid(
+            "Use at least 12 characters for the password.",
+        ));
+    }
+    if password.len() > auth::MAX_PASSWORD_BYTES {
+        return Err(ApiError::Invalid("This password is too long."));
+    }
+    Ok(())
+}
+
 impl NewUser {
-    fn validate(&self) -> Result<(), ApiError> {
+    /// Checks every field and tidies the names and email.
+    fn validate(mut self) -> Result<Self, ApiError> {
+        self.first_name = clean_name(&self.first_name, "Enter a first name.")?;
+        self.last_name = clean_name(&self.last_name, "Enter a last name.")?;
+        self.email = mail::normalize_email(&self.email)?;
         let username_ok = (3..=32).contains(&self.username.len())
             && self
                 .username
@@ -46,34 +88,33 @@ impl NewUser {
                 "Use 3 to 32 lowercase letters, numbers, hyphens or underscores for the username.",
             ));
         }
-        if self.password.chars().count() < 12 {
-            return Err(ApiError::Invalid(
-                "Use at least 12 characters for the password.",
-            ));
-        }
-        if self.password.len() > auth::MAX_PASSWORD_BYTES {
-            return Err(ApiError::Invalid("This password is too long."));
-        }
-        Ok(())
+        validate_password(&self.password)?;
+        Ok(self)
     }
 }
 
 async fn insert(
     db: impl PgExecutor<'_>,
-    username: &str,
+    new: &NewUser,
     password_hash: &str,
     is_admin: bool,
+    must_confirm_email: bool,
 ) -> Result<User, ApiError> {
-    sqlx::query_as(
-        "INSERT INTO users (username, password_hash, is_admin) VALUES ($1, $2, $3)
-         RETURNING id, username, is_admin, extract(epoch FROM created_at)::bigint AS created_at",
-    )
-    .bind(username)
+    sqlx::query_as(AssertSqlSafe(format!(
+        "INSERT INTO users (username, first_name, last_name, email, password_hash, is_admin,
+                            must_confirm_email)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {COLUMNS}"
+    )))
+    .bind(&new.username)
+    .bind(&new.first_name)
+    .bind(&new.last_name)
+    .bind(&new.email)
     .bind(password_hash)
     .bind(is_admin)
+    .bind(must_confirm_email)
     .fetch_one(db)
     .await
-    .map_err(|error| ApiError::unique(error, "This username is already taken."))
+    .map_err(|error| ApiError::unique(error, "This username or email address is already used."))
 }
 
 /// Makes other changes to accounts wait until this transaction ends.
@@ -98,11 +139,11 @@ pub async fn setup(
 ) -> Result<(StatusCode, Json<NewSession>), ApiError> {
     const DONE: ApiError = ApiError::Conflict("The first account already exists. Log in instead.");
 
-    new.validate()?;
+    let mut new = new.validate()?;
     if !setup_required(&state.db).await? {
         return Err(DONE);
     }
-    let hash = state.passwords.hash(new.password).await?;
+    let hash = state.passwords.hash(take(&mut new.password)).await?;
 
     // The lock stops two simultaneous requests from both creating a first account.
     let mut tx = state.db.begin().await?;
@@ -110,30 +151,64 @@ pub async fn setup(
     if !setup_required(&mut *tx).await? {
         return Err(DONE);
     }
-    let user = insert(&mut *tx, &new.username, &hash, true).await?;
+    let user = insert(&mut *tx, &new, &hash, true, false).await?;
     tx.commit().await?;
 
     let session = auth::start_session(&state.db, user.id).await?;
     Ok((StatusCode::CREATED, Json(session)))
 }
 
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<User>>, ApiError> {
-    let users = sqlx::query_as(
-        "SELECT id, username, is_admin, extract(epoch FROM created_at)::bigint AS created_at
-         FROM users ORDER BY username",
+/// Creates an account for a visitor. It can't be used until its email is confirmed.
+pub async fn sign_up(
+    State(state): State<AppState>,
+    Json(new): Json<NewUser>,
+) -> Result<(StatusCode, Json<NewSession>), ApiError> {
+    if !mail::availability(&state.db).await?.signup {
+        return Err(ApiError::Forbidden("Sign-up is closed on this panel."));
+    }
+    let mut new = new.validate()?;
+
+    // Keeps a bot from filling the panel with accounts or using it to send spam.
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM users
+         WHERE must_confirm_email AND created_at > now() - interval '1 hour'",
     )
+    .fetch_one(&state.db)
+    .await?;
+    if recent >= 20 {
+        return Err(ApiError::TooMany(
+            "Too many people are signing up right now. Try again in an hour.",
+        ));
+    }
+
+    let hash = state.passwords.hash(take(&mut new.password)).await?;
+    let user = insert(&state.db, &new, &hash, false, true).await?;
+    // The account exists either way. If this fails, the next page offers to send it again.
+    if let Err(error) = account::send_code(&state.db, user.id, &new.email).await {
+        tracing::warn!(?error, "couldn't send the sign-up code");
+    }
+    let session = auth::start_session(&state.db, user.id).await?;
+    Ok((StatusCode::CREATED, Json(session)))
+}
+
+pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<User>>, ApiError> {
+    let users = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM users ORDER BY username"
+    )))
     .fetch_all(&state.db)
     .await?;
     Ok(Json(users))
 }
 
+/// Adds an account as an admin. Its email has to be confirmed if the panel can send email.
 pub async fn create(
     State(state): State<AppState>,
     Json(new): Json<NewUser>,
 ) -> Result<(StatusCode, Json<User>), ApiError> {
-    new.validate()?;
-    let hash = state.passwords.hash(new.password).await?;
-    let user = insert(&state.db, &new.username, &hash, new.is_admin).await?;
+    let mut new = new.validate()?;
+    let must_confirm = mail::availability(&state.db).await?.email;
+    let hash = state.passwords.hash(take(&mut new.password)).await?;
+    let user = insert(&state.db, &new, &hash, new.is_admin, must_confirm).await?;
     Ok((StatusCode::CREATED, Json(user)))
 }
 

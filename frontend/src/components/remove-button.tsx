@@ -3,6 +3,7 @@
 import { Trash2 } from "lucide-react"
 import { useState, useTransition } from "react"
 
+import type { FormState } from "@/app/actions"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,7 +24,7 @@ export function RemoveButton({
   description,
 }: {
   name: string
-  action: () => Promise<{ error?: string }>
+  action: () => Promise<FormState>
   label: string
   description: string
 }) {

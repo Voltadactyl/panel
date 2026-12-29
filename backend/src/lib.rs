@@ -1,6 +1,8 @@
+mod account;
 mod apps;
 mod auth;
 mod error;
+mod mail;
 mod server;
 mod users;
 
@@ -11,7 +13,7 @@ use std::{
 
 use axum::{
     Json, Router, middleware,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use sqlx::PgPool;
 use sysinfo::System;
@@ -44,6 +46,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/session", get(auth::status))
         .route("/api/setup", post(users::setup))
+        .route("/api/signup", post(users::sign_up))
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout));
 
@@ -53,14 +56,33 @@ pub fn router(state: AppState) -> Router {
             "/api/users/{id}",
             patch(users::set_role).delete(users::remove),
         )
+        .route("/api/settings", get(mail::show))
+        .route("/api/settings/signup", put(mail::set_signup))
+        .route("/api/settings/smtp", put(mail::set_smtp))
+        .route("/api/settings/smtp/test", post(mail::test))
         .route_layer(middleware::from_fn(auth::require_admin));
 
-    // The login check wraps the admin routes too, so it runs before the admin check.
-    let private = Router::new()
+    let panel = Router::new()
         .route("/api/server", get(server::show))
         .route("/api/apps", get(apps::list).post(apps::create))
         .route("/api/apps/{id}", delete(apps::remove))
         .merge(admin)
+        .route_layer(middleware::from_fn(auth::require_confirmed));
+
+    // Your own account, which also has to work while its email isn't confirmed yet.
+    let account = Router::new()
+        .route("/api/account/profile", put(account::set_profile))
+        .route("/api/account/password", put(account::set_password))
+        .route("/api/account/email", put(account::set_email))
+        .route(
+            "/api/account/confirmation",
+            get(account::confirmation).post(account::confirm),
+        )
+        .route("/api/account/confirmation/send", post(account::resend_code));
+
+    // The login check is the outermost layer, so it runs before the checks inside.
+    let private = panel
+        .merge(account)
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_login,

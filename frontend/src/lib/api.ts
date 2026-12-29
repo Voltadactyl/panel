@@ -19,21 +19,42 @@ export type Server = {
   disk: Usage | null
 }
 
-export type Account = {
+type Person = {
   id: number
   username: string
+  first_name: string
+  last_name: string
+  email: string | null
+  email_confirmed: boolean
   is_admin: boolean
-  created_at: number
 }
+
+export type Account = Person & { created_at: number }
 
 export type SessionStatus = {
   setup_required: boolean
-  user: { id: number; username: string; is_admin: boolean } | null
+  signup_enabled: boolean
+  email_enabled: boolean
+  user: (Person & { must_confirm_email: boolean }) | null
+}
+
+export type Confirmation = { email: string | null; code_sent: boolean }
+
+export type PanelSettings = {
+  signup_enabled: boolean
+  smtp: {
+    host: string
+    port: number
+    security: "starttls" | "tls" | "none"
+    username: string
+    has_password: boolean
+    from: string
+  } | null
 }
 
 export type Result<T> =
   | { ok: true; data: T }
-  | { ok: false; error: string; status?: number }
+  | { ok: false; error: string; status?: number; code?: string }
 
 /** Calls the Rust backend. Only use this on the server. */
 export async function api<T>(
@@ -63,6 +84,7 @@ export async function api<T>(
   return {
     ok: false,
     status: response.status,
+    code: data?.code,
     error: data?.error ?? `The backend returned an error (${response.status}).`,
   }
 }

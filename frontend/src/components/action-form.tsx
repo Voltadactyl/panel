@@ -1,0 +1,127 @@
+"use client"
+
+import { createContext, useActionState, useContext, useId } from "react"
+
+import type { FormState } from "@/app/actions"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { cn } from "@/lib/utils"
+
+/** What was typed before a failed submit, because React clears forms afterwards. */
+const FormValues = createContext<Record<string, string> | undefined>(undefined)
+
+/** A form that runs a server action and shows its error or a success message. */
+export function ActionForm({
+  action,
+  submitLabel,
+  savedMessage,
+  onSuccess,
+  className,
+  children,
+}: {
+  action: (form: FormData) => Promise<FormState>
+  submitLabel: string
+  savedMessage?: string
+  onSuccess?: () => void
+  className?: string
+  children: React.ReactNode
+}) {
+  const [state, submit, pending] = useActionState(
+    async (_: FormState, form: FormData) => {
+      const next = await action(form)
+      if (!next.error) onSuccess?.()
+      return next
+    },
+    {}
+  )
+
+  return (
+    <form action={submit} className={cn("grid gap-5", className)}>
+      <FormValues value={state.values}>{children}</FormValues>
+      {state.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {state.error}
+        </p>
+      )}
+      <div className="flex items-center gap-4">
+        <Button type="submit" size="lg" className="px-4" disabled={pending}>
+          {submitLabel}
+        </Button>
+        <p role="status" className="text-sm text-muted-foreground">
+          {state.saved && !pending && savedMessage}
+        </p>
+      </div>
+    </form>
+  )
+}
+
+export function Field({
+  label,
+  name,
+  hint,
+  defaultValue,
+  ...props
+}: React.ComponentProps<typeof Input> & {
+  label: string
+  name: string
+  hint?: string
+  defaultValue?: string
+}) {
+  // Next.js keeps earlier pages in the document, so fixed ids could clash.
+  const id = useId()
+  const values = useContext(FormValues)
+
+  return (
+    <div className="grid content-start gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        name={name}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        defaultValue={values?.[name] ?? defaultValue}
+        {...props}
+      />
+      {hint && (
+        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** A checkbox or radio button with an explanation. */
+export function Choice({
+  type,
+  name,
+  value,
+  label,
+  hint,
+  defaultChecked,
+}: {
+  type: "checkbox" | "radio"
+  name: string
+  value: string
+  label: string
+  hint: string
+  defaultChecked?: boolean
+}) {
+  const values = useContext(FormValues)
+
+  return (
+    <label className="flex items-start gap-2.5 text-sm">
+      <input
+        type={type}
+        name={name}
+        value={value}
+        defaultChecked={values ? values[name] === value : defaultChecked}
+        className="mt-0.5 size-4 accent-primary"
+      />
+      <span>
+        <span className="font-medium">{label}</span>
+        <span className="block text-muted-foreground">{hint}</span>
+      </span>
+    </label>
+  )
+}

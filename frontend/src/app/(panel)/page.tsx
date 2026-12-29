@@ -23,7 +23,9 @@ export default function AppsPage() {
         <h1 className="wordmark text-4xl">Apps</h1>
         <AddAppDialog />
       </div>
-      <Suspense fallback={<p className="text-muted-foreground">Loading apps…</p>}>
+      <Suspense
+        fallback={<p className="text-muted-foreground">Loading apps…</p>}
+      >
         <Apps />
       </Suspense>
     </>
@@ -54,8 +56,12 @@ async function Apps() {
           <TableRow className="hover:bg-transparent">
             <TableHead className="pl-0">Name</TableHead>
             <TableHead>Image</TableHead>
-            <TableHead className="hidden text-right sm:table-cell">Port</TableHead>
-            <TableHead className="hidden text-right sm:table-cell">Added</TableHead>
+            <TableHead className="hidden text-right sm:table-cell">
+              Port
+            </TableHead>
+            <TableHead className="hidden text-right sm:table-cell">
+              Added
+            </TableHead>
             <TableHead>
               <span className="sr-only">Actions</span>
             </TableHead>

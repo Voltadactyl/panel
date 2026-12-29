@@ -23,6 +23,7 @@ test("passes on the backend's error message", async () => {
   expect(await api("/apps")).toEqual({
     ok: false,
     status: 409,
+    code: undefined,
     error: "Taken.",
   })
 })

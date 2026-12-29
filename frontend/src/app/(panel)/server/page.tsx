@@ -91,7 +91,9 @@ function Meter({
       <div className="mb-2.5 flex items-baseline gap-3">
         <h2 className="text-lg font-bold">{label}</h2>
         <span className="text-muted-foreground tabular-nums">{detail}</span>
-        <span className="ml-auto text-2xl font-bold tabular-nums">{value}%</span>
+        <span className="ml-auto text-2xl font-bold tabular-nums">
+          {value}%
+        </span>
       </div>
       <Progress
         value={value}

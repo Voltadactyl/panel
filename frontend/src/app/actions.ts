@@ -3,113 +3,189 @@
 import { refresh } from "next/cache"
 import { redirect } from "next/navigation"
 
-import { api, type Account, type App } from "@/lib/api"
+import { api, type Result } from "@/lib/api"
 import { authedApi, endSession, saveSession } from "@/lib/session"
 
-export type AddAppState = {
+export type FormState = {
   error?: string
-  values?: { name: string; image: string; port: string }
+  saved?: boolean
+  /** What was typed, to fill the form again after an error. */
+  values?: Record<string, string>
 }
 
-export async function addApp(form: FormData): Promise<AddAppState> {
-  const values = {
-    name: String(form.get("name") ?? "").trim(),
-    image: String(form.get("image") ?? "").trim(),
-    port: String(form.get("port") ?? "").trim(),
-  }
-  const port = Number(values.port)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return { error: "Enter a port from 1 to 65535.", values }
-  }
-  const result = await authedApi<App>("/apps", {
-    method: "POST",
-    body: { ...values, port },
-  })
-  if (!result.ok) return { error: result.error, values }
-  refresh()
-  return {}
+/** Reads a form's text. Passwords are left as typed, everything else is trimmed. */
+function read(form: FormData): Record<string, string> {
+  return Object.fromEntries(
+    [...form]
+      .filter(([name]) => !name.startsWith("$"))
+      .map(([name, value]) => [
+        name,
+        name.includes("password") ? String(value) : String(value).trim(),
+      ])
+  )
 }
 
-export async function removeApp(id: number): Promise<{ error?: string }> {
-  const result = await authedApi<void>(`/apps/${Number(id)}`, {
-    method: "DELETE",
-  })
-  if (!result.ok) return { error: result.error }
-  refresh()
-  return {}
-}
-
-export type AccountState = {
-  error?: string
-  username?: string
-  isAdmin?: boolean
-}
-
-function readAccount(form: FormData) {
+function failed(error: string, values?: Record<string, string>): FormState {
   return {
-    username: String(form.get("username") ?? "").trim(),
-    password: String(form.get("password") ?? ""),
+    error,
+    values:
+      values &&
+      Object.fromEntries(
+        Object.entries(values).filter(
+          ([name]) => !name.includes("password") && name !== "code"
+        )
+      ),
   }
 }
 
-async function enter(path: "/login" | "/setup", form: FormData) {
-  const body = readAccount(form)
-  const result = await api<{ token: string }>(path, { method: "POST", body })
-  if (!result.ok) return { error: result.error, username: body.username }
-  await saveSession(result.data.token)
-  redirect("/")
+/** Reloads the page's data after a change, or reports what went wrong. */
+function finish(
+  result: Result<unknown>,
+  values?: Record<string, string>
+): FormState {
+  if (!result.ok) return failed(result.error, values)
+  refresh()
+  return { saved: true }
 }
 
-export async function logIn(
-  _: AccountState,
+function readPort(value: string) {
+  const port = Number(value)
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null
+}
+
+const BAD_PORT = "Enter a port from 1 to 65535."
+
+export async function addApp(form: FormData): Promise<FormState> {
+  const values = read(form)
+  const port = readPort(values.port)
+  if (!port) return failed(BAD_PORT, values)
+  const body = { ...values, port }
+  return finish(await authedApi("/apps", { method: "POST", body }), values)
+}
+
+export async function removeApp(id: number): Promise<FormState> {
+  return finish(await authedApi(`/apps/${Number(id)}`, { method: "DELETE" }))
+}
+
+const AFTER = {
+  "/login": "/",
+  "/setup": "/setup/email",
+  "/signup": "/confirm",
+}
+
+async function enter(
+  path: keyof typeof AFTER,
   form: FormData
-): Promise<AccountState> {
+): Promise<FormState> {
+  const body = read(form)
+  const result = await api<{ token: string }>(path, { method: "POST", body })
+  if (!result.ok) return failed(result.error, body)
+  await saveSession(result.data.token)
+  redirect(AFTER[path])
+}
+
+export async function logIn(form: FormData): Promise<FormState> {
   return enter("/login", form)
 }
 
-export async function setUp(
-  _: AccountState,
-  form: FormData
-): Promise<AccountState> {
+export async function setUp(form: FormData): Promise<FormState> {
   return enter("/setup", form)
+}
+
+export async function signUp(form: FormData): Promise<FormState> {
+  return enter("/signup", form)
 }
 
 export async function logOut() {
   await endSession()
 }
 
-export async function addAccount(form: FormData): Promise<AccountState> {
-  const body = { ...readAccount(form), is_admin: form.get("is_admin") === "on" }
-  const result = await authedApi<Account>("/users", { method: "POST", body })
-  if (!result.ok) {
-    return {
-      error: result.error,
-      username: body.username,
-      isAdmin: body.is_admin,
-    }
-  }
-  refresh()
-  return {}
+export async function sendCode(): Promise<FormState> {
+  return finish(
+    await authedApi("/account/confirmation/send", { method: "POST" })
+  )
+}
+
+export async function confirmEmail(form: FormData): Promise<FormState> {
+  const body = read(form)
+  return finish(
+    await authedApi("/account/confirmation", { method: "POST", body })
+  )
+}
+
+export async function saveProfile(form: FormData): Promise<FormState> {
+  const body = read(form)
+  return finish(
+    await authedApi("/account/profile", { method: "PUT", body }),
+    body
+  )
+}
+
+export async function saveEmail(form: FormData): Promise<FormState> {
+  const body = read(form)
+  return finish(
+    await authedApi("/account/email", { method: "PUT", body }),
+    body
+  )
+}
+
+export async function savePassword(form: FormData): Promise<FormState> {
+  const body = read(form)
+  return finish(await authedApi("/account/password", { method: "PUT", body }))
+}
+
+export async function addAccount(form: FormData): Promise<FormState> {
+  const values = read(form)
+  const body = { ...values, is_admin: values.is_admin === "on" }
+  return finish(await authedApi("/users", { method: "POST", body }), values)
 }
 
 export async function setAdmin(
   id: number,
   isAdmin: boolean
-): Promise<{ error?: string }> {
-  const result = await authedApi<void>(`/users/${Number(id)}`, {
-    method: "PATCH",
-    body: { is_admin: isAdmin === true },
-  })
-  if (!result.ok) return { error: result.error }
-  refresh()
-  return {}
+): Promise<FormState> {
+  const body = { is_admin: isAdmin === true }
+  return finish(
+    await authedApi(`/users/${Number(id)}`, { method: "PATCH", body })
+  )
 }
 
-export async function removeAccount(id: number): Promise<{ error?: string }> {
-  const result = await authedApi<void>(`/users/${Number(id)}`, {
-    method: "DELETE",
-  })
-  if (!result.ok) return { error: result.error }
-  refresh()
-  return {}
+export async function removeAccount(id: number): Promise<FormState> {
+  return finish(await authedApi(`/users/${Number(id)}`, { method: "DELETE" }))
+}
+
+export async function setSignup(enabled: boolean): Promise<FormState> {
+  const body = { enabled: enabled === true }
+  return finish(await authedApi("/settings/signup", { method: "PUT", body }))
+}
+
+export async function saveSmtp(form: FormData): Promise<FormState> {
+  const values = read(form)
+  const port = readPort(values.port)
+  if (!port) return failed(BAD_PORT, values)
+  const body = { ...values, port }
+  return finish(
+    await authedApi("/settings/smtp", { method: "PUT", body }),
+    values
+  )
+}
+
+export async function sendTestEmail(): Promise<FormState> {
+  return finish(await authedApi("/settings/smtp/test", { method: "POST" }))
+}
+
+/** Saves the mail server during setup and tries it by sending the admin their code. */
+export async function setUpEmail(form: FormData): Promise<FormState> {
+  const saved = await saveSmtp(form)
+  if (saved.error) return saved
+  const sent = await authedApi("/account/confirmation/send", { method: "POST" })
+  // 429 means a code was sent less than a minute ago, which is just as good.
+  if (!sent.ok && sent.status !== 429) return failed(sent.error, read(form))
+  redirect("/setup/confirm")
+}
+
+export async function setUpAccess(form: FormData): Promise<FormState> {
+  const result = await setSignup(read(form).access === "open")
+  if (result.error) return result
+  redirect("/")
 }

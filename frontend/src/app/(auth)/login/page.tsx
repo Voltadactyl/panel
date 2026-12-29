@@ -1,8 +1,10 @@
 import type { Metadata } from "next"
+import Link from "next/link"
 import { redirect } from "next/navigation"
 import { Suspense } from "react"
 
-import { AuthForm } from "@/components/auth-form"
+import { logIn } from "@/app/actions"
+import { ActionForm, Field } from "@/components/action-form"
 import { LoadError } from "@/components/load-error"
 import { getSession } from "@/lib/session"
 
@@ -25,7 +27,34 @@ async function Content() {
   return (
     <>
       <h1 className="wordmark mb-8 text-3xl">Log in</h1>
-      <AuthForm mode="login" />
+      <ActionForm action={logIn} submitLabel="Log in">
+        <Field
+          label="Username or email"
+          name="username"
+          required
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
+        />
+        <Field
+          label="Password"
+          name="password"
+          type="password"
+          required
+          autoComplete="current-password"
+        />
+      </ActionForm>
+      {session.data.signup_enabled && (
+        <p className="mt-8 text-muted-foreground">
+          No account yet?{" "}
+          <Link
+            href="/signup"
+            className="font-medium text-foreground underline underline-offset-4"
+          >
+            Sign up
+          </Link>
+        </p>
+      )}
     </>
   )
 }

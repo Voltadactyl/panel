@@ -3,25 +3,20 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 
-import { logOut } from "@/app/actions"
+import { LogOutButton } from "@/components/log-out-button"
 import { APP_ICON_URL } from "@/lib/brand"
 import { cn } from "@/lib/utils"
 
 const LINKS = [
   { href: "/", label: "Apps" },
   { href: "/server", label: "Server" },
+  { href: "/admin", label: "Admin", adminOnly: true },
+  { href: "/settings", label: "Settings" },
 ]
-
-/** Loads the login page from scratch, so no earlier pages stay in memory. */
-async function leave() {
-  await logOut()
-  // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full load is the point
-  window.location.assign("/login")
-}
 
 export function SiteHeader({ isAdmin }: { isAdmin: boolean }) {
   const pathname = usePathname()
-  const links = isAdmin ? [...LINKS, { href: "/admin", label: "Admin" }] : LINKS
+  const links = LINKS.filter((link) => isAdmin || !link.adminOnly)
 
   return (
     <header className="bg-ink text-bone">
@@ -58,11 +53,7 @@ export function SiteHeader({ isAdmin }: { isAdmin: boolean }) {
             </Link>
           ))}
         </nav>
-        <form action={leave}>
-          <button className="rounded-sm border border-bone/40 px-3 py-1.5 text-sm font-medium outline-none hover:border-bone focus-visible:ring-3 focus-visible:ring-bone">
-            Log out
-          </button>
-        </form>
+        <LogOutButton className="rounded-sm border border-bone/40 px-3 py-1.5 text-sm font-medium outline-none hover:border-bone focus-visible:ring-3 focus-visible:ring-bone" />
       </div>
     </header>
   )

@@ -30,9 +30,18 @@ cd frontend && pnpm install && pnpm dev
 
 `cargo test` needs the same `DATABASE_URL`. It creates a separate database for each test.
 
-## Accounts
+## First-time setup
 
-The first time you open the panel, it asks you to create the first account. That account is the admin and can add other accounts on the Admin page. Do this right after deploying, because until then anyone who opens the panel can.
+The first time you open the panel, it guides you through setup:
+
+1. **Your account.** It's the first one, so it becomes the admin.
+2. **Email.** Enter your mail server's SMTP details, or skip this and add them later in the admin panel.
+3. **Confirm.** Enter the code the panel emails you, which also checks that the mail server works.
+4. **Who can join.** Only people you add, or anyone who signs up and confirms their email.
+
+Do this right after deploying, because until then anyone who opens the panel can.
+
+The mail server password is stored unencrypted in Postgres, because the panel needs it to send email. Use one made only for this panel, such as an app password.
 
 ## Deploy on Dokploy
 

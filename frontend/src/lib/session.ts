@@ -8,13 +8,14 @@ async function token() {
   return (await cookies()).get(SESSION_COOKIE)?.value
 }
 
-/** Calls the backend as the logged-in account, or sends the visitor to the login page. */
+/** Calls the backend as the logged-in account, or sends the visitor to the page they need first. */
 export async function authedApi<T>(
   path: string,
   init?: { method: string; body?: unknown }
 ): Promise<Result<T>> {
   const result = await api<T>(path, { ...init, token: await token() })
   if (!result.ok && result.status === 401) redirect("/login")
+  if (!result.ok && result.code === "confirm_email") redirect("/confirm")
   return result
 }
 

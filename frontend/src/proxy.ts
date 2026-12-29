@@ -11,4 +11,6 @@ export function proxy(request: NextRequest) {
   return NextResponse.redirect(url)
 }
 
-export const config = { matcher: ["/", "/server", "/admin"] }
+export const config = {
+  matcher: ["/", "/server", "/admin", "/settings", "/confirm"],
+}

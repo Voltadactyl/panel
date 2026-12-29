@@ -1,20 +1,18 @@
 "use client"
 
-import { useActionState, useId, useState } from "react"
+import { useState } from "react"
 
-import { addApp, type AddAppState } from "@/app/actions"
+import { addApp } from "@/app/actions"
+import { ActionForm, Field } from "@/components/action-form"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 
 export function AddAppDialog() {
   const [open, setOpen] = useState(false)
@@ -24,7 +22,7 @@ export function AddAppDialog() {
       <DialogTrigger render={<Button size="lg" className="px-4" />}>
         Add app
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className="p-5">
         <DialogHeader>
           <DialogTitle className="text-lg font-bold">Add app</DialogTitle>
           <DialogDescription>
@@ -32,78 +30,41 @@ export function AddAppDialog() {
             yet.
           </DialogDescription>
         </DialogHeader>
-        <AddAppForm onAdded={() => setOpen(false)} />
+        <ActionForm
+          action={addApp}
+          submitLabel="Add app"
+          onSuccess={() => setOpen(false)}
+        >
+          <Field
+            label="Name"
+            name="name"
+            required
+            maxLength={40}
+            autoComplete="off"
+            autoCapitalize="none"
+            hint="Lowercase letters, numbers and hyphens"
+          />
+          <Field
+            label="Docker image"
+            name="image"
+            required
+            maxLength={255}
+            autoComplete="off"
+            autoCapitalize="none"
+            placeholder="nginx:latest"
+          />
+          <Field
+            label="Port the app listens on"
+            name="port"
+            type="number"
+            min={1}
+            max={65535}
+            required
+            placeholder="80"
+            className="w-28"
+          />
+        </ActionForm>
       </DialogContent>
     </Dialog>
-  )
-}
-
-function AddAppForm({ onAdded }: { onAdded: () => void }) {
-  const id = useId()
-  const [state, action, pending] = useActionState(
-    async (_: AddAppState, form: FormData) => {
-      const next = await addApp(form)
-      if (!next.error) onAdded()
-      return next
-    },
-    {}
-  )
-
-  return (
-    <form action={action} className="grid gap-4">
-      <div className="grid gap-2">
-        <Label htmlFor={`${id}-name`}>Name</Label>
-        <Input
-          id={`${id}-name`}
-          name="name"
-          required
-          maxLength={40}
-          autoComplete="off"
-          autoCapitalize="none"
-          defaultValue={state.values?.name}
-          aria-describedby={`${id}-hint`}
-        />
-        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-          Lowercase letters, numbers and hyphens
-        </p>
-      </div>
-      <div className="grid gap-2">
-        <Label htmlFor={`${id}-image`}>Docker image</Label>
-        <Input
-          id={`${id}-image`}
-          name="image"
-          required
-          maxLength={255}
-          autoComplete="off"
-          autoCapitalize="none"
-          placeholder="nginx:latest"
-          defaultValue={state.values?.image}
-        />
-      </div>
-      <div className="grid gap-2">
-        <Label htmlFor={`${id}-port`}>Port the app listens on</Label>
-        <Input
-          id={`${id}-port`}
-          name="port"
-          type="number"
-          min={1}
-          max={65535}
-          required
-          placeholder="80"
-          defaultValue={state.values?.port}
-          className="w-28"
-        />
-      </div>
-      {state.error && (
-        <p role="alert" className="text-destructive">
-          {state.error}
-        </p>
-      )}
-      <DialogFooter>
-        <Button type="submit" disabled={pending}>
-          {pending ? "Adding…" : "Add app"}
-        </Button>
-      </DialogFooter>
-    </form>
   )
 }
