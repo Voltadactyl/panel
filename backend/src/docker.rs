@@ -392,7 +392,7 @@ pub fn explain(error: &Error) -> String {
         other => other.to_string(),
     };
     if message.contains("port is already allocated") || message.contains("address already in use") {
-        "The public port is already in use on this server. Pick another one.".into()
+        "The public port is already in use on this node. Pick another one.".into()
     } else {
         message
     }

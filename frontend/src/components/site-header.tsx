@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils"
 
 const LINKS = [
   { href: "/", label: "Services" },
-  { href: "/server", label: "Server" },
+  { href: "/nodes", label: "Nodes" },
   { href: "/admin", label: "Admin", adminOnly: true },
   { href: "/settings", label: "Settings" },
 ]
@@ -61,8 +61,8 @@ function NavLinks({
 }) {
   return LINKS.filter((link) => isAdmin || !link.adminOnly).map(
     ({ href, label }) => {
-      const current =
-        pathname === href || (href === "/" && pathname?.startsWith("/services"))
+      const section = href === "/" ? "/services" : href
+      const current = pathname === href || pathname?.startsWith(`${section}/`)
       return (
         <Link
           key={href}

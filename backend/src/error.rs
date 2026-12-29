@@ -19,6 +19,8 @@ pub enum ApiError {
     Unavailable(&'static str),
     /// Docker refused, with a reason that an admin can act on.
     Docker(String),
+    /// Another server can't be used, with a reason that an admin can act on.
+    Refused(String),
     /// The account has to confirm its email address first.
     Unconfirmed,
     NotFound(&'static str),
@@ -56,6 +58,7 @@ impl IntoResponse for ApiError {
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.into()),
             Self::BadGateway(message) => (StatusCode::BAD_GATEWAY, message.into()),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.into()),
+            Self::Refused(message) => (StatusCode::UNPROCESSABLE_ENTITY, message.into()),
             Self::Docker(message) => (StatusCode::BAD_GATEWAY, message.into()),
             Self::Unconfirmed => {
                 return (

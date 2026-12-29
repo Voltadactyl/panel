@@ -62,6 +62,9 @@ async function Content({ params }: Props) {
             <span className="break-all text-muted-foreground">
               {service.image}
             </span>
+            {service.node && (
+              <span className="text-muted-foreground">on {service.node}</span>
+            )}
           </p>
           {service.domain && (
             <a
@@ -105,6 +108,14 @@ async function Content({ params }: Props) {
         </p>
       )}
 
+      {status === "unknown" && (
+        <p className="mb-10 border-l-4 border-destructive bg-muted p-4">
+          The panel can&apos;t reach{" "}
+          {service.node ? `the node ${service.node}` : "Docker on this server"},
+          so it doesn&apos;t know if this service is running.
+        </p>
+      )}
+
       <div className="grid grid-cols-1 gap-12">
         <section>
           <h2 className="mb-4 text-xl font-bold">Terminal</h2>
@@ -120,7 +131,7 @@ async function Content({ params }: Props) {
         <section>
           <h2 className="text-xl font-bold">Connection</h2>
           <p className="mt-1 mb-3 text-muted-foreground">
-            For other services on this panel.
+            For other services on the same node.
           </p>
           <dl className="border-t">
             {service.connection.map((detail) => (
@@ -129,7 +140,7 @@ async function Content({ params }: Props) {
             {service.public_port && (
               <Copyable
                 label="Public address"
-                value={`${await serverName()}:${service.public_port}`}
+                value={`${service.node_host ?? (await serverName())}:${service.public_port}`}
                 secret={false}
               />
             )}

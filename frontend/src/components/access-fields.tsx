@@ -24,7 +24,7 @@ export function AccessFields({
           spellCheck={false}
           placeholder="app.example.com"
           defaultValue={domain ?? undefined}
-          hint="Opens the service over HTTPS. First point the domain to this server with an A record at your DNS provider."
+          hint="Opens the service over HTTPS. First point the domain to the server it runs on, with an A record at your DNS provider."
         />
       )}
       <Field
@@ -38,8 +38,8 @@ export function AccessFields({
         defaultValue={publicPort ? String(publicPort) : undefined}
         hint={
           withDomain
-            ? "Also opens this port on your server to the whole internet, without HTTPS. You don't need it if you use a domain."
-            : "Opens this port on your server to the whole internet, unencrypted. Leave it empty to keep the service private."
+            ? "Also opens this port on the server to the whole internet, without HTTPS. You don't need it if you use a domain."
+            : "Opens this port on the server to the whole internet, unencrypted. Leave it empty to keep the service private."
         }
       />
     </>

@@ -9,7 +9,7 @@ const STATUSES: Record<Status, { label: string; dot: string }> = {
   stopped: { label: "Stopped", dot: "border-2 border-muted-foreground" },
   crashing: { label: "Keeps crashing", dot: "bg-destructive" },
   failed: { label: "Couldn't start", dot: "bg-destructive" },
-  unknown: { label: "Unknown", dot: "border-2 border-muted-foreground" },
+  unknown: { label: "Unreachable", dot: "border-2 border-muted-foreground" },
 }
 
 export function ServiceStatus({ status }: { status: Status }) {
@@ -19,6 +19,28 @@ export function ServiceStatus({ status }: { status: Status }) {
     <span className="inline-flex items-center gap-2 whitespace-nowrap">
       <span aria-hidden className={cn("size-2.5 rounded-full", dot)} />
       {label}
+    </span>
+  )
+}
+
+/** Whether something is up, in the same style as a service's status. */
+export function StatusDot({
+  good,
+  children,
+}: {
+  good: boolean
+  children: React.ReactNode
+}) {
+  return (
+    <span className="inline-flex items-center gap-2 whitespace-nowrap">
+      <span
+        aria-hidden
+        className={cn(
+          "size-2.5 rounded-full",
+          good ? STATUSES.running.dot : "bg-destructive"
+        )}
+      />
+      {children}
     </span>
   )
 }

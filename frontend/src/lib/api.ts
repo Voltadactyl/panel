@@ -16,12 +16,15 @@ export type Service = {
   port: number
   public_port: number | null
   domain: string | null
+  /** The node it runs on, unless that's the panel's own server. */
+  node: string | null
   created_at: number
   status: ServiceStatus
   error?: string
 }
 
 export type ServiceDetails = Service & {
+  node_host: string | null
   can_have_domain: boolean
   connection: { label: string; value: string; secret: boolean }[]
 }
@@ -33,6 +36,19 @@ export type Template = {
   kind: "database" | "app"
   image: string
   port: number
+}
+
+export type Node = {
+  id: number
+  name: string
+  local: boolean
+  online: boolean
+  services: number
+  cpus: number | null
+  memory: number | null
+  address: string | null
+  docker_version: string | null
+  error: string | null
 }
 
 export type Usage = { used: number; total: number }

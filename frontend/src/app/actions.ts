@@ -90,7 +90,13 @@ export async function addService(
   if ("error" in access) return failed(access.error, values)
   const result = await authedApi<{ id: number }>("/services", {
     method: "POST",
-    body: { ...values, template, port, ...access },
+    body: {
+      ...values,
+      template,
+      port,
+      node_id: values.node_id ? Number(values.node_id) : undefined,
+      ...access,
+    },
   })
   if (!result.ok) return failed(result.error, values)
   redirect(`/services/${result.data.id}`)
@@ -218,6 +224,20 @@ export async function setAdmin(
 
 export async function removeAccount(id: number): Promise<FormState> {
   return finish(await authedApi(`/users/${Number(id)}`, { method: "DELETE" }))
+}
+
+export async function addNode(form: FormData): Promise<FormState> {
+  const values = read(form)
+  const port = readPort(values.port)
+  if (!port) return failed(BAD_PORT, values)
+  const body = { ...values, port }
+  const result = await authedApi("/nodes", { method: "POST", body })
+  if (!result.ok) return failed(result.error, values)
+  redirect("/nodes")
+}
+
+export async function removeNode(id: number): Promise<FormState> {
+  return finish(await authedApi(`/nodes/${Number(id)}`, { method: "DELETE" }))
 }
 
 export async function setSignup(enabled: boolean): Promise<FormState> {

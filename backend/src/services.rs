@@ -1,6 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use axum::{
@@ -12,9 +13,10 @@ use bollard::{
     Docker,
     query_parameters::{RestartContainerOptions, StopContainerOptions},
 };
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json as Jsonb;
-use tokio::sync::OnceCell;
+use tokio::time::timeout;
 
 use crate::{
     AppState,
@@ -33,23 +35,10 @@ enum Work {
 /// What the panel knows about services beyond the database.
 #[derive(Default)]
 pub struct Runtime {
-    docker: OnceCell<Docker>,
     work: Mutex<HashMap<i64, Work>>,
 }
 
 impl Runtime {
-    pub async fn docker(&self) -> Result<&Docker, ApiError> {
-        self.docker
-            .get_or_try_init(docker::connect)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "couldn't connect to Docker");
-                ApiError::Unavailable(
-                    "The panel can't reach Docker. Check that /var/run/docker.sock is mounted.",
-                )
-            })
-    }
-
     fn work(&self) -> MutexGuard<'_, HashMap<i64, Work>> {
         self.work.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -92,6 +81,8 @@ impl Drop for Claim {
 }
 
 const COLUMNS: &str = "id, name, template, image, port, public_port, domain, env, container,
+                       node_id, (SELECT name FROM nodes WHERE nodes.id = node_id) AS node_name,
+                       (SELECT host FROM nodes WHERE nodes.id = node_id) AS node_host,
                        extract(epoch FROM created_at)::bigint AS created_at";
 
 #[derive(sqlx::FromRow)]
@@ -105,6 +96,9 @@ struct Row {
     domain: Option<String>,
     env: Jsonb<Env>,
     container: String,
+    node_id: i64,
+    node_name: String,
+    node_host: Option<String>,
     created_at: i64,
 }
 
@@ -153,6 +147,7 @@ impl Row {
             port: self.port,
             public_port: self.public_port,
             domain: self.domain,
+            node: self.node_host.map(|_| self.node_name),
             created_at: self.created_at,
             status,
             error,
@@ -169,6 +164,8 @@ pub struct Service {
     port: i32,
     public_port: Option<i32>,
     domain: Option<String>,
+    /// The name of the node it runs on, unless that's the panel's own server.
+    node: Option<String>,
     /// Unix timestamp in seconds.
     created_at: i64,
     /// starting, stopping, removing, running, crashing, stopped, failed or unknown.
@@ -181,6 +178,8 @@ pub struct Service {
 pub struct ServiceDetails {
     #[serde(flatten)]
     service: Service,
+    /// The address of the node, unless it's the panel's own server.
+    node_host: Option<String>,
     connection: Vec<Detail>,
     /// Databases don't speak HTTP, so they can't have a domain.
     can_have_domain: bool,
@@ -195,16 +194,23 @@ async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
         .ok_or(ApiError::NotFound("This service no longer exists."))
 }
 
-pub async fn container_of(state: &AppState, id: i64) -> Result<String, ApiError> {
-    Ok(find(state, id).await?.container)
+/// The service's Docker and the name of its container there.
+pub async fn locate(state: &AppState, id: i64) -> Result<(Docker, String), ApiError> {
+    let row = find(state, id).await?;
+    Ok((state.nodes.docker(row.node_id).await?, row.container))
 }
 
-async fn states(state: &AppState) -> Option<HashMap<String, String>> {
-    let docker = state.runtime.docker().await.ok()?;
-    docker::states(docker)
-        .await
-        .inspect_err(|error| tracing::error!(%error, "couldn't list containers"))
-        .ok()
+/// The state of every container on a node, or nothing if it's offline.
+async fn states(state: &AppState, node: i64) -> Option<HashMap<String, String>> {
+    let docker = state.nodes.docker(node).await.ok()?;
+    match timeout(Duration::from_secs(4), docker::states(&docker)).await {
+        Ok(Ok(states)) => Some(states),
+        Ok(Err(error)) => {
+            tracing::error!(%error, node, "couldn't list containers");
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 /// What every account can see. Error messages can hold details, so they're for admins.
@@ -213,12 +219,20 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Service>>, A
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .fetch_all(&state.db)
         .await?;
-    let states = states(&state).await;
+    let nodes: HashSet<i64> = rows.iter().map(|row| row.node_id).collect();
+    let state = &state;
+    let states = nodes
+        .into_iter()
+        .map(async |node| (node, states(state, node).await));
+    let states: HashMap<_, _> = join_all(states).await.into_iter().collect();
     Ok(Json(
         rows.into_iter()
-            .map(|row| Service {
-                error: None,
-                ..row.describe(&state.runtime, states.as_ref())
+            .map(|row| {
+                let states = states.get(&row.node_id).and_then(Option::as_ref);
+                Service {
+                    error: None,
+                    ..row.describe(&state.runtime, states)
+                }
             })
             .collect(),
     ))
@@ -231,9 +245,11 @@ pub async fn show(
     let row = find(&state, id).await?;
     let can_have_domain = can_have_domain(&row.template);
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
-    let states = states(&state).await;
+    let states = states(&state, row.node_id).await;
+    let node_host = row.node_host.clone();
     Ok(Json(ServiceDetails {
         service: row.describe(&state.runtime, states.as_ref()),
+        node_host,
         connection,
         can_have_domain,
     }))
@@ -257,6 +273,7 @@ impl Access {
         &self,
         state: &AppState,
         template: &str,
+        node: i64,
     ) -> Result<(Option<i32>, Option<String>), ApiError> {
         if self.public_port == Some(0) {
             return Err(ApiError::Invalid("Enter a public port from 1 to 65535."));
@@ -268,13 +285,13 @@ impl Access {
                     "Databases can't have a domain. Use a public port instead.",
                 ));
             }
-            let docker = state.runtime.docker().await?;
-            if !docker::has_proxy(docker)
+            let docker = state.nodes.docker(node).await?;
+            if !docker::has_proxy(&docker)
                 .await
                 .map_err(ApiError::internal)?
             {
                 return Err(ApiError::Conflict(
-                    "Domains need Dokploy's proxy, which isn't running on this server.",
+                    "Domains need Dokploy's proxy, which isn't running on this node.",
                 ));
             }
         }
@@ -315,7 +332,9 @@ fn read_domain(text: &str) -> Result<Option<String>, ApiError> {
 /// Says which value another service already uses.
 fn taken(error: sqlx::Error) -> ApiError {
     let message = match error.as_database_error().and_then(|db| db.constraint()) {
-        Some("services_public_port_key") => "Another service already uses this public port.",
+        Some("services_public_port_key") => {
+            "Another service on this node already uses this public port."
+        }
         Some("services_domain_key") => "Another service already uses this domain.",
         _ => "A service with this name already exists.",
     };
@@ -327,6 +346,8 @@ pub struct NewService {
     name: String,
     /// A template's id, or "custom" to use the image, port and variables below.
     template: String,
+    /// The panel's own server if left out.
+    node_id: Option<i64>,
     #[serde(flatten)]
     access: Access,
     #[serde(default)]
@@ -403,12 +424,13 @@ pub async fn create(
     Json(new): Json<NewService>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
     let (image, port, env) = new.settings()?;
-    let (public_port, domain) = new.access.check(&state, &new.template).await?;
-    state.runtime.docker().await?;
+    let node = new.node_id.unwrap_or(state.nodes.local);
+    let (public_port, domain) = new.access.check(&state, &new.template, node).await?;
+    state.nodes.docker(node).await?;
     let container = format!("voltadactyl-{}-{}", new.name, random_hex(4)?);
     let query = format!(
-        "INSERT INTO services (name, template, image, port, public_port, domain, env, container)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {COLUMNS}"
+        "INSERT INTO services (name, template, image, port, public_port, domain, env, container, node_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {COLUMNS}"
     );
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(new.name)
@@ -419,6 +441,7 @@ pub async fn create(
         .bind(domain)
         .bind(Jsonb(env))
         .bind(container)
+        .bind(node)
         .fetch_one(&state.db)
         .await
         .map_err(taken)?;
@@ -430,13 +453,13 @@ pub async fn create(
 /// Downloading an image can take minutes, so the request doesn't wait for it.
 fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
     let claim = state.runtime.claim(row.id, "starting")?;
-    let runtime = state.runtime.clone();
+    let nodes = state.nodes.clone();
     tokio::spawn(async move {
-        let Ok(docker) = runtime.docker().await else {
-            return claim.fail("The panel can't reach Docker.".into());
+        let Ok(docker) = nodes.docker(row.node_id).await else {
+            return claim.fail("The panel can't reach this node.".into());
         };
         let name = row.name.clone();
-        if let Err(error) = docker::start(docker, row.spec()).await {
+        if let Err(error) = docker::start(&docker, row.spec()).await {
             tracing::error!(%error, name, "couldn't start a service");
             claim.fail(docker::explain(&error));
         }
@@ -449,7 +472,7 @@ pub async fn start(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    state.runtime.docker().await?;
+    state.nodes.docker(row.node_id).await?;
     start_in_background(&state, row)?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -461,11 +484,11 @@ pub async fn set_access(
     Json(access): Json<Access>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    let (public_port, domain) = access.check(&state, &row.template).await?;
+    let (public_port, domain) = access.check(&state, &row.template, row.node_id).await?;
     if (public_port, &domain) == (row.public_port, &row.domain) {
         return Ok(StatusCode::NO_CONTENT);
     }
-    state.runtime.docker().await?;
+    let docker = state.nodes.docker(row.node_id).await?;
     let claim = state.runtime.claim(id, "starting")?;
     // A task of its own, so that a closed browser tab can't stop it halfway.
     let work = async move {
@@ -482,7 +505,7 @@ pub async fn set_access(
             .await
             .map_err(taken)?;
         // Only saved once the new container runs, because a failure brings back the old one.
-        docker::replace(state.runtime.docker().await?, row.spec())
+        docker::replace(&docker, row.spec())
             .await
             .map_err(|error| {
                 tracing::error!(%error, id, "couldn't replace a container");
@@ -499,7 +522,7 @@ pub async fn stop(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    let docker = state.runtime.docker().await?;
+    let docker = state.nodes.docker(row.node_id).await?;
     let _claim = state.runtime.claim(id, "stopping")?;
     docker
         .stop_container(&row.container, None::<StopContainerOptions>)
@@ -513,7 +536,7 @@ pub async fn restart(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    let docker = state.runtime.docker().await?;
+    let docker = state.nodes.docker(row.node_id).await?;
     let _claim = state.runtime.claim(id, "starting")?;
     docker
         .restart_container(&row.container, None::<RestartContainerOptions>)
@@ -528,9 +551,9 @@ pub async fn remove(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    let docker = state.runtime.docker().await?;
+    let docker = state.nodes.docker(row.node_id).await?;
     let _claim = state.runtime.claim(id, "removing")?;
-    docker::remove(docker, &row.container)
+    docker::remove(&docker, &row.container)
         .await
         .map_err(ApiError::internal)?;
     sqlx::query("DELETE FROM services WHERE id = $1")
@@ -550,8 +573,8 @@ pub async fn logs(
     Path(id): Path<i64>,
 ) -> Result<Json<Logs>, ApiError> {
     let row = find(&state, id).await?;
-    let docker = state.runtime.docker().await?;
-    let text = docker::logs(docker, &row.container)
+    let docker = state.nodes.docker(row.node_id).await?;
+    let text = docker::logs(&docker, &row.container)
         .await
         .map_err(ApiError::internal)?;
     Ok(Json(Logs { text }))

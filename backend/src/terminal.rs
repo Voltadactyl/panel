@@ -72,7 +72,7 @@ pub async fn ticket(
     Path(id): Path<i64>,
     Token(token): Token,
 ) -> Result<Json<NewTicket>, ApiError> {
-    services::container_of(&state, id).await?;
+    services::locate(&state, id).await?;
     let ticket = state.tickets.issue(id, token_hash(&token))?;
     Ok(Json(NewTicket { ticket }))
 }
@@ -110,10 +110,10 @@ async fn run(state: &AppState, mut socket: WebSocket) -> Result<(), String> {
     };
     let hello: Hello = serde_json::from_str(&hello).map_err(|error| error.to_string())?;
     let ticket = state.tickets.redeem(&hello.ticket).ok_or("bad ticket")?;
-    let container = services::container_of(state, ticket.service_id)
+    let (docker, container) = services::locate(state, ticket.service_id)
         .await
-        .map_err(|_| "no such service")?;
-    let docker = state.runtime.docker().await.map_err(|_| "no Docker")?;
+        .map_err(|_| "the service can't be reached")?;
+    let docker = &docker;
 
     // Marks the shell and everything started from it, to find them again afterwards.
     let mark = format!(

@@ -3,10 +3,12 @@ mod auth;
 mod docker;
 mod error;
 mod mail;
+mod nodes;
 mod server;
 mod services;
 mod templates;
 mod terminal;
+mod tunnel;
 mod users;
 
 use std::{
@@ -16,7 +18,7 @@ use std::{
 
 use axum::{
     Json, Router, middleware,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use sqlx::PgPool;
 use sysinfo::System;
@@ -28,6 +30,7 @@ pub struct AppState {
     pub(crate) passwords: auth::Passwords,
     /// Kept between requests because CPU usage is measured since the last refresh.
     pub(crate) system: Arc<Mutex<System>>,
+    pub(crate) nodes: Arc<nodes::Nodes>,
     pub(crate) runtime: Arc<services::Runtime>,
     pub(crate) tickets: Arc<terminal::Tickets>,
 }
@@ -36,16 +39,23 @@ impl AppState {
     /// Runs pending migrations and prepares the shared state.
     pub async fn new(db: PgPool) -> Result<Self, Box<dyn Error>> {
         sqlx::migrate!().run(&db).await?;
+        let nodes = nodes::Nodes::load(&db).await?;
         let mut system = System::new()?;
         system.refresh_cpu_usage();
         Ok(Self {
             db,
             passwords: auth::Passwords::new().map_err(|error| error.to_string())?,
             system: Arc::new(Mutex::new(system)),
+            nodes: Arc::new(nodes),
             runtime: Arc::default(),
             tickets: Arc::default(),
         })
     }
+}
+
+/// Keeps the panel connected to its nodes. Runs until the panel stops.
+pub async fn watch_nodes(state: AppState) {
+    nodes::stay_connected(state).await;
 }
 
 pub fn router(state: AppState) -> Router {
@@ -65,6 +75,9 @@ pub fn router(state: AppState) -> Router {
             "/api/users/{id}",
             patch(users::set_role).delete(users::remove),
         )
+        .route("/api/nodes", post(nodes::create))
+        .route("/api/nodes/key", get(nodes::key))
+        .route("/api/nodes/{id}", delete(nodes::remove))
         .route("/api/templates", get(templates::list))
         .route("/api/services", post(services::create))
         .route(
@@ -85,6 +98,7 @@ pub fn router(state: AppState) -> Router {
 
     let panel = Router::new()
         .route("/api/server", get(server::show))
+        .route("/api/nodes", get(nodes::list))
         .route("/api/services", get(services::list))
         .merge(admin)
         .route_layer(middleware::from_fn(auth::require_confirmed));

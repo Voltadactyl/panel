@@ -128,6 +128,36 @@ export function TextField({
   )
 }
 
+/** Like {@link Field}, to pick one of a few options. */
+export function SelectField({
+  label,
+  name,
+  children,
+}: {
+  label: string
+  name: string
+  children: React.ReactNode
+}) {
+  const id = useId()
+  const values = useContext(FormValues)
+
+  return (
+    <div className="grid content-start gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <select
+        // React only applies a select's default once, so start over after an error.
+        key={values?.[name]}
+        id={id}
+        name={name}
+        defaultValue={values?.[name]}
+        className="h-8 w-full rounded-lg border border-input bg-background px-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm"
+      >
+        {children}
+      </select>
+    </div>
+  )
+}
+
 /** A checkbox or radio button with an explanation. */
 export function Choice({
   type,

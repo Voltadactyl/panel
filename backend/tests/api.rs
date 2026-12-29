@@ -382,7 +382,8 @@ async fn only_admins_manage_services(db: PgPool) {
     admin.post("/api/users", account("sam")).await;
     let sam = admin.login("sam").await;
     sqlx::query(
-        "INSERT INTO services (name, image, port, container) VALUES ('web', 'nginx', 80, 'none')",
+        "INSERT INTO services (name, image, port, container, node_id)
+         SELECT 'web', 'nginx', 80, 'none', id FROM nodes",
     )
     .execute(&db)
     .await
@@ -410,6 +411,93 @@ async fn only_admins_manage_services(db: PgPool) {
     let (status, _) = sam.put("/api/services/1/access", json!({})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(sam.delete("/api/services/1").await, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test]
+async fn nodes_are_managed_by_admins(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    admin.post("/api/users", account("sam")).await;
+    let sam = admin.login("sam").await;
+
+    let (_, nodes) = admin.get("/api/nodes").await;
+    assert_eq!(nodes[0]["name"], "This server");
+    assert_eq!(nodes[0]["local"], true);
+    assert_eq!(nodes[0]["online"], true);
+    let local = format!("/api/nodes/{}", nodes[0]["id"]);
+    assert_eq!(admin.delete(&local).await, StatusCode::CONFLICT);
+
+    // Another node that's in use, and offline because nothing has connected to it.
+    sqlx::query("INSERT INTO nodes (name, host) VALUES ('Berlin', '203.0.113.10')")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO services (name, image, port, container, node_id)
+         SELECT 'web', 'nginx', 80, 'none', id FROM nodes WHERE name = 'Berlin'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let (_, nodes) = admin.get("/api/nodes").await;
+    assert_eq!(nodes[1]["online"], false);
+    assert_eq!(nodes[1]["services"], 1);
+    assert_eq!(nodes[1]["address"], "root@203.0.113.10:22");
+    let berlin = format!("/api/nodes/{}", nodes[1]["id"]);
+    assert_eq!(admin.delete(&berlin).await, StatusCode::CONFLICT);
+    let (_, services) = admin.get("/api/services").await;
+    assert_eq!(services[0]["status"], "unknown");
+    let start = format!("/api/services/{}/start", services[0]["id"]);
+    let (status, _) = admin.post(&start, json!({})).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // Regular accounts only see which nodes there are.
+    let (_, nodes) = sam.get("/api/nodes").await;
+    assert_eq!(nodes[1]["name"], "Berlin");
+    assert_eq!(nodes[1]["address"], Value::Null);
+    assert_eq!(nodes[1]["error"], Value::Null);
+    assert_eq!(sam.get("/api/nodes/key").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(sam.delete(&berlin).await, StatusCode::FORBIDDEN);
+    let new = json!({ "name": "x", "host": "203.0.113.11", "port": 22, "username": "root" });
+    assert_eq!(sam.post("/api/nodes", new).await.0, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test]
+async fn the_node_key_is_kept(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let (_, first) = admin.get("/api/nodes/key").await;
+    let key = first["authorized_key"].as_str().unwrap();
+    assert!(
+        key.starts_with(r#"restrict,port-forwarding,command="false" ssh-ed25519 "#),
+        "{key}"
+    );
+    let restarted = Client {
+        token: admin.token.clone(),
+        ..Client::new(db).await
+    };
+    assert_eq!(restarted.get("/api/nodes/key").await.1, first);
+}
+
+#[sqlx::test]
+async fn nodes_that_do_not_work_are_not_added(db: PgPool) {
+    let admin = Client::admin(db).await;
+    let node = |name: &str, host: &str, port: u32, username: &str| json!({ "name": name, "host": host, "port": port, "username": username });
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port().into();
+    drop(closed);
+    for new in [
+        node("", "203.0.113.10", 22, "root"),
+        node("x", "", 22, "root"),
+        node("x", "-oProxyCommand=id", 22, "root"),
+        node("x", "a b", 22, "root"),
+        node("x", "203.0.113.10", 0, "root"),
+        node("x", "203.0.113.10", 22, "-root"),
+        // Valid, but nothing answers there.
+        node("x", "127.0.0.1", port, "root"),
+    ] {
+        let (status, _) = admin.post("/api/nodes", new.clone()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{new}");
+    }
+    assert_eq!(admin.get("/api/nodes").await.1.as_array().unwrap().len(), 1);
 }
 
 /// Waits until a service has this status.

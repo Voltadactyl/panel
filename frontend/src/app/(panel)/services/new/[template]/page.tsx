@@ -5,9 +5,14 @@ import { Suspense } from "react"
 
 import { addService } from "@/app/actions"
 import { AccessFields } from "@/components/access-fields"
-import { ActionForm, Field, TextField } from "@/components/action-form"
+import {
+  ActionForm,
+  Field,
+  SelectField,
+  TextField,
+} from "@/components/action-form"
 import { LoadError } from "@/components/load-error"
-import type { Template } from "@/lib/api"
+import type { Node, Template } from "@/lib/api"
 import { authedApi } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Add service" }
@@ -24,7 +29,10 @@ export default function NewServiceFormPage({ params }: Props) {
 
 async function Content({ params }: Props) {
   const id = (await params).template
-  const templates = await authedApi<Template[]>("/templates")
+  const [templates, nodes] = await Promise.all([
+    authedApi<Template[]>("/templates"),
+    authedApi<Node[]>("/nodes"),
+  ])
   if (!templates.ok) return <LoadError message={templates.error} />
   const template = templates.data.find((template) => template.id === id)
   if (!template && id !== "custom") notFound()
@@ -59,8 +67,17 @@ async function Content({ params }: Props) {
           autoComplete="off"
           autoCapitalize="none"
           defaultValue={template?.id}
-          hint="Other services use this name to connect. Lowercase letters, numbers and hyphens."
+          hint="Other services on the same node use this name to connect. Lowercase letters, numbers and hyphens."
         />
+        {nodes.ok && nodes.data.length > 1 && (
+          <SelectField label="Node" name="node_id">
+            {nodes.data.map(({ id, name, online }) => (
+              <option key={id} value={id} disabled={!online}>
+                {online ? name : `${name} (offline)`}
+              </option>
+            ))}
+          </SelectField>
+        )}
         {!template && <CustomFields />}
         <AccessFields
           withDomain={template?.kind !== "database"}

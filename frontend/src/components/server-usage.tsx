@@ -1,30 +1,11 @@
-import type { Metadata } from "next"
-import { Suspense } from "react"
-
-import { AutoRefresh } from "@/components/auto-refresh"
 import { LoadError } from "@/components/load-error"
 import { Progress } from "@/components/ui/progress"
 import { type Server, type Usage } from "@/lib/api"
 import { formatBytes, formatUptime } from "@/lib/format"
 import { authedApi } from "@/lib/session"
 
-export const metadata: Metadata = { title: "Server" }
-
-export default function ServerPage() {
-  return (
-    <>
-      <h1 className="wordmark mb-8 text-4xl">Server</h1>
-      <Suspense
-        fallback={<p className="text-muted-foreground">Loading server…</p>}
-      >
-        <ServerDetails />
-      </Suspense>
-      <AutoRefresh seconds={5} />
-    </>
-  )
-}
-
-async function ServerDetails() {
+/** How busy the panel's own server is. */
+export async function ServerUsage() {
   const result = await authedApi<Server>("/server")
   if (!result.ok) return <LoadError message={result.error} />
 
@@ -89,7 +70,7 @@ function Meter({
   return (
     <div>
       <div className="mb-2.5 flex items-baseline gap-3">
-        <h2 className="text-lg font-bold">{label}</h2>
+        <h3 className="text-lg font-bold">{label}</h3>
         <span className="text-muted-foreground tabular-nums">{detail}</span>
         <span className="ml-auto text-2xl font-bold tabular-nums">
           {value}%

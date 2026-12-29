@@ -14,6 +14,8 @@ RUN NEXT_OUTPUT=standalone pnpm build
 FROM node:22-trixie-slim
 WORKDIR /app
 ENV NODE_ENV=production
+# The backend reaches other servers over SSH.
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*
 COPY --from=backend /src/target/release/voltadactyl /usr/local/bin/
 COPY --from=frontend /src/.next/standalone ./
 COPY --from=frontend /src/.next/static ./.next/static

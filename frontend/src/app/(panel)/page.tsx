@@ -74,6 +74,8 @@ function ServiceTable({
   services: Service[]
   isAdmin: boolean
 }) {
+  const manyNodes = services.some((service) => service.node)
+
   return (
     <Table className="text-base">
       <TableHeader>
@@ -81,6 +83,9 @@ function ServiceTable({
           <TableHead className="pl-0">Name</TableHead>
           <TableHead>Status</TableHead>
           <TableHead className="hidden sm:table-cell">Image</TableHead>
+          {manyNodes && (
+            <TableHead className="hidden sm:table-cell">Node</TableHead>
+          )}
           <TableHead className="hidden pr-0 text-right sm:table-cell">
             Added
           </TableHead>
@@ -107,6 +112,11 @@ function ServiceTable({
             <TableCell className="hidden whitespace-normal break-all text-muted-foreground sm:table-cell">
               {service.image}
             </TableCell>
+            {manyNodes && (
+              <TableCell className="hidden whitespace-normal sm:table-cell">
+                {service.node ?? "This server"}
+              </TableCell>
+            )}
             <TableCell className="hidden pr-0 text-right text-muted-foreground sm:table-cell">
               {formatDate(service.created_at)}
             </TableCell>
