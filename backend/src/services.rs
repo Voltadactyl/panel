@@ -178,6 +178,7 @@ pub struct Service {
 pub struct ServiceDetails {
     #[serde(flatten)]
     service: Service,
+    node_id: i64,
     /// The address of the node, unless it's the panel's own server.
     node_host: Option<String>,
     connection: Vec<Detail>,
@@ -246,9 +247,10 @@ pub async fn show(
     let can_have_domain = can_have_domain(&row.template);
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
     let states = states(&state, row.node_id).await;
-    let node_host = row.node_host.clone();
+    let (node_id, node_host) = (row.node_id, row.node_host.clone());
     Ok(Json(ServiceDetails {
         service: row.describe(&state.runtime, states.as_ref()),
+        node_id,
         node_host,
         connection,
         can_have_domain,
@@ -329,9 +331,14 @@ fn read_domain(text: &str) -> Result<Option<String>, ApiError> {
     Ok(Some(domain.into()))
 }
 
-/// Says which value another service already uses.
+/// Says which value another service already uses, or that the port isn't allocated.
 fn taken(error: sqlx::Error) -> ApiError {
     let message = match error.as_database_error().and_then(|db| db.constraint()) {
+        Some("services_allocation_fkey") => {
+            return ApiError::Conflict(
+                "This port isn't allocated to the node. Add it on the node's page first.",
+            );
+        }
         Some("services_public_port_key") => {
             "Another service on this node already uses this public port."
         }

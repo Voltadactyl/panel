@@ -5,14 +5,9 @@ import { Suspense } from "react"
 
 import { addService } from "@/app/actions"
 import { AccessFields } from "@/components/access-fields"
-import {
-  ActionForm,
-  Field,
-  SelectField,
-  TextField,
-} from "@/components/action-form"
+import { ActionForm, Field, TextField } from "@/components/action-form"
 import { LoadError } from "@/components/load-error"
-import type { Node, Template } from "@/lib/api"
+import type { Allocation, Node, Template } from "@/lib/api"
 import { authedApi } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Add service" }
@@ -29,11 +24,14 @@ export default function NewServiceFormPage({ params }: Props) {
 
 async function Content({ params }: Props) {
   const id = (await params).template
-  const [templates, nodes] = await Promise.all([
+  const [templates, nodes, allocations] = await Promise.all([
     authedApi<Template[]>("/templates"),
     authedApi<Node[]>("/nodes"),
+    authedApi<Allocation[]>("/allocations"),
   ])
   if (!templates.ok) return <LoadError message={templates.error} />
+  if (!nodes.ok) return <LoadError message={nodes.error} />
+  if (!allocations.ok) return <LoadError message={allocations.error} />
   const template = templates.data.find((template) => template.id === id)
   if (!template && id !== "custom") notFound()
 
@@ -69,19 +67,11 @@ async function Content({ params }: Props) {
           defaultValue={template?.id}
           hint="Other services on the same node use this name to connect. Lowercase letters, numbers and hyphens."
         />
-        {nodes.ok && nodes.data.length > 1 && (
-          <SelectField label="Node" name="node_id">
-            {nodes.data.map(({ id, name, online }) => (
-              <option key={id} value={id} disabled={!online}>
-                {online ? name : `${name} (offline)`}
-              </option>
-            ))}
-          </SelectField>
-        )}
         {!template && <CustomFields />}
         <AccessFields
           withDomain={template?.kind !== "database"}
-          suggestedPort={template?.port ?? 8080}
+          nodes={nodes.data}
+          allocations={allocations.data}
         />
       </ActionForm>
     </div>

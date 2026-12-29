@@ -24,6 +24,7 @@ export type Service = {
 }
 
 export type ServiceDetails = Service & {
+  node_id: number
   node_host: string | null
   can_have_domain: boolean
   connection: { label: string; value: string; secret: boolean }[]
@@ -49,6 +50,14 @@ export type Node = {
   address: string | null
   docker_version: string | null
   error: string | null
+}
+
+/** A port on a node that a service can open to the internet. */
+export type Allocation = {
+  node_id: number
+  port: number
+  service_id: number | null
+  service_name: string | null
 }
 
 export type Usage = { used: number; total: number }

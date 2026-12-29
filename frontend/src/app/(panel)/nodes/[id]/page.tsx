@@ -1,0 +1,137 @@
+import type { Metadata } from "next"
+import Link from "next/link"
+import { notFound } from "next/navigation"
+import { Suspense } from "react"
+
+import { addAllocations, removeAllocation } from "@/app/actions"
+import { ActionButton } from "@/components/action-button"
+import { ActionForm, Field } from "@/components/action-form"
+import { LoadError } from "@/components/load-error"
+import { StatusDot } from "@/components/service-status"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
+import type { Allocation, Node } from "@/lib/api"
+import { authedApi } from "@/lib/session"
+
+export const metadata: Metadata = { title: "Node" }
+
+type Props = { params: Promise<{ id: string }> }
+
+export default function NodePage({ params }: Props) {
+  return (
+    <>
+      <Link
+        href="/nodes"
+        className="text-sm font-medium underline underline-offset-4"
+      >
+        Back to nodes
+      </Link>
+      <Suspense
+        fallback={<p className="mt-4 text-muted-foreground">Loading node…</p>}
+      >
+        <Content params={params} />
+      </Suspense>
+    </>
+  )
+}
+
+async function Content({ params }: Props) {
+  const id = Number((await params).id)
+  const [nodes, allocations] = await Promise.all([
+    authedApi<Node[]>("/nodes"),
+    authedApi<Allocation[]>("/allocations"),
+  ])
+  if (!nodes.ok) return <LoadError message={nodes.error} />
+  if (!allocations.ok) return <LoadError message={allocations.error} />
+  const node = nodes.data.find((node) => node.id === id)
+  if (!node) notFound()
+  const ports = allocations.data.filter(({ node_id }) => node_id === id)
+
+  return (
+    <>
+      <h1 className="wordmark mt-4 text-4xl break-words">{node.name}</h1>
+      <p className="mt-3 mb-12 flex flex-wrap gap-x-5 gap-y-1">
+        <StatusDot good={node.online}>
+          {node.online ? "Online" : "Offline"}
+        </StatusDot>
+        {node.address && (
+          <span className="break-all text-muted-foreground">
+            {node.address}
+          </span>
+        )}
+      </p>
+
+      <h2 className="text-xl font-bold">Allocations</h2>
+      <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+        The ports on this node that services can open to the internet. Adding
+        one here doesn&apos;t open it yet.
+      </p>
+      <ActionForm
+        action={addAllocations.bind(null, id)}
+        submitLabel="Add ports"
+        savedMessage="Added"
+        className="mb-10 max-w-md"
+      >
+        <Field
+          label="Ports"
+          name="ports"
+          required
+          autoComplete="off"
+          placeholder="25565-25570"
+          hint="A port, a range, or several separated by commas"
+        />
+      </ActionForm>
+      {ports.length === 0 ? (
+        <p className="text-muted-foreground">No ports yet.</p>
+      ) : (
+        <Table className="max-w-xl text-base">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="pl-0">Port</TableHead>
+              <TableHead>Used by</TableHead>
+              <TableHead>
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {ports.map(({ port, service_id, service_name }) => (
+              <TableRow key={port} className="h-12 hover:bg-transparent">
+                <TableCell className="pl-0 font-semibold tabular-nums">
+                  {port}
+                </TableCell>
+                <TableCell>
+                  {service_id ? (
+                    <Link
+                      href={`/services/${service_id}`}
+                      className="underline underline-offset-4"
+                    >
+                      {service_name}
+                    </Link>
+                  ) : (
+                    <span className="text-muted-foreground">Free</span>
+                  )}
+                </TableCell>
+                <TableCell className="pr-0 text-right">
+                  {!service_id && (
+                    <ActionButton
+                      action={removeAllocation.bind(null, id, port)}
+                      label="Remove"
+                      name={`port ${port}`}
+                    />
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </>
+  )
+}

@@ -132,28 +132,42 @@ export function TextField({
 export function SelectField({
   label,
   name,
+  defaultValue,
+  hint,
+  onChange,
   children,
 }: {
   label: string
   name: string
+  defaultValue?: string
+  hint?: React.ReactNode
+  onChange?: (value: string) => void
   children: React.ReactNode
 }) {
   const id = useId()
   const values = useContext(FormValues)
+  const initial = values?.[name] ?? defaultValue
 
   return (
     <div className="grid content-start gap-2">
       <Label htmlFor={id}>{label}</Label>
       <select
         // React only applies a select's default once, so start over after an error.
-        key={values?.[name]}
+        key={initial}
         id={id}
         name={name}
-        defaultValue={values?.[name]}
+        defaultValue={initial}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        onChange={(event) => onChange?.(event.target.value)}
         className="h-8 w-full rounded-lg border border-input bg-background px-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm"
       >
         {children}
       </select>
+      {hint && (
+        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+          {hint}
+        </p>
+      )}
     </div>
   )
 }

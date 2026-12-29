@@ -462,6 +462,74 @@ async fn nodes_are_managed_by_admins(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn ports_are_allocated_per_node(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    admin.post("/api/users", account("sam")).await;
+    let sam = admin.login("sam").await;
+    let (_, nodes) = admin.get("/api/nodes").await;
+    let node = &nodes[0]["id"];
+    let uri = format!("/api/nodes/{node}/allocations");
+    let ports = |text: &str| json!({ "ports": text });
+
+    assert_eq!(
+        admin.post(&uri, ports("7000-7002")).await.0,
+        StatusCode::CREATED
+    );
+    // Ports it already has are skipped, unless there's nothing left to add.
+    assert_eq!(
+        admin.post(&uri, ports("7002, 7003")).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        admin.post(&uri, ports("7003")).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        admin.post(&uri, ports("70000")).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let missing = "/api/nodes/999/allocations";
+    assert_eq!(
+        admin.post(missing, ports("80")).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let insert = "INSERT INTO services (name, image, port, public_port, container, node_id)
+                  SELECT $1, 'nginx', 80, $2, $1, id FROM nodes";
+    let add =
+        |name: &'static str, port: i32| sqlx::query(insert).bind(name).bind(port).execute(&db);
+    add("web", 7001).await.unwrap();
+    add("same-port", 7001).await.unwrap_err();
+    add("not-allocated", 7100).await.unwrap_err();
+
+    let (_, list) = admin.get("/api/allocations").await;
+    assert_eq!(list.as_array().unwrap().len(), 4);
+    assert_eq!(list[0]["service_name"], Value::Null);
+    assert_eq!(list[1]["port"], 7001);
+    assert_eq!(list[1]["service_name"], "web");
+
+    assert_eq!(
+        admin.delete(&format!("{uri}/7001")).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        admin.delete(&format!("{uri}/7000")).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        admin.delete(&format!("{uri}/7000")).await,
+        StatusCode::NOT_FOUND
+    );
+
+    assert_eq!(sam.get("/api/allocations").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(sam.post(&uri, ports("80")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        sam.delete(&format!("{uri}/7001")).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[sqlx::test]
 async fn the_node_key_is_kept(db: PgPool) {
     let admin = Client::admin(db.clone()).await;
     let (_, first) = admin.get("/api/nodes/key").await;
@@ -589,6 +657,12 @@ async fn a_service_runs_from_start_to_removal(db: PgPool) {
     let access = format!("{uri}/access");
     let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
     let port = taken.local_addr().unwrap().port();
+    let (status, _) = admin.put(&access, json!({ "public_port": port })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the port isn't allocated yet");
+    let node = admin.get("/api/nodes").await.1[0]["id"].clone();
+    let ports = json!({ "ports": port.to_string() });
+    let allocations = format!("/api/nodes/{node}/allocations");
+    assert_eq!(admin.post(&allocations, ports).await.0, StatusCode::CREATED);
     let (status, body) = admin.put(&access, json!({ "public_port": port })).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(

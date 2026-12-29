@@ -60,6 +60,7 @@ Nodes are the servers your services run on. The panel's own server is the first 
 
 - **Access:** the panel logs in with its own SSH key, which can only be used for forwarding connections, not for a shell. Access to Docker still means full control over that server. The key is stored unencrypted in the panel's database.
 - **Identity:** the panel remembers a server's identity when you add it, and refuses to connect if that changes.
+- **Allocations:** the ports on a node that services can open to the internet. Open a node to add them, as single ports or ranges. A service can then use a free one as its public port.
 - **When a node is offline:** its services keep running, and the panel reconnects by itself.
 
 ## Deploy on Dokploy

@@ -103,7 +103,16 @@ function NodeTable({ nodes, isAdmin }: { nodes: Node[]; isAdmin: boolean }) {
         {nodes.map((node) => (
           <TableRow key={node.id} className="hover:bg-transparent">
             <TableCell className="py-4 pl-0 whitespace-normal break-words">
-              <span className="font-semibold">{node.name}</span>
+              {isAdmin ? (
+                <Link
+                  href={`/nodes/${node.id}`}
+                  className="font-semibold underline underline-offset-4"
+                >
+                  {node.name}
+                </Link>
+              ) : (
+                <span className="font-semibold">{node.name}</span>
+              )}
               {node.address && (
                 <span className="block text-sm break-all text-muted-foreground">
                   {node.address}

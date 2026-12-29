@@ -1,19 +1,56 @@
-import { Field } from "@/components/action-form"
+"use client"
 
-/** How a service is reached from outside. */
+import Link from "next/link"
+import { useState } from "react"
+
+import { Field, SelectField } from "@/components/action-form"
+import type { Allocation, Node } from "@/lib/api"
+
+/** Where a service runs and how it's reached from outside. */
 export function AccessFields({
   withDomain,
   domain,
   publicPort,
-  suggestedPort,
+  allocations,
+  ...placement
 }: {
   withDomain: boolean
   domain?: string | null
   publicPort?: number | null
-  suggestedPort: number
-}) {
+  allocations: Allocation[]
+} & (
+  | { /** The nodes to choose from. */ nodes: Node[] }
+  | { /** The node it already runs on. */ node: number }
+)) {
+  const nodes = "nodes" in placement ? placement.nodes : []
+  const [chosen, setChosen] = useState(
+    "node" in placement
+      ? placement.node
+      : placement.nodes.find((node) => node.online)?.id
+  )
+  const ports = allocations
+    .filter(
+      ({ node_id, port, service_id }) =>
+        node_id === chosen && (service_id === null || port === publicPort)
+    )
+    .map(({ port }) => port)
+
   return (
     <>
+      {nodes.length > 1 && (
+        <SelectField
+          label="Node"
+          name="node_id"
+          defaultValue={String(chosen)}
+          onChange={(id) => setChosen(Number(id))}
+        >
+          {nodes.map(({ id, name, online }) => (
+            <option key={id} value={id} disabled={!online}>
+              {online ? name : `${name} (offline)`}
+            </option>
+          ))}
+        </SelectField>
+      )}
       {withDomain && (
         <Field
           label="Domain (optional)"
@@ -27,21 +64,34 @@ export function AccessFields({
           hint="Opens the service over HTTPS. First point the domain to the server it runs on, with an A record at your DNS provider."
         />
       )}
-      <Field
-        label="Public port (optional)"
+      <SelectField
+        // Every node has its own ports, so start over when it changes.
+        key={chosen}
+        label="Public port"
         name="public_port"
-        type="number"
-        min={1}
-        max={65535}
-        className="w-32"
-        placeholder={String(suggestedPort)}
-        defaultValue={publicPort ? String(publicPort) : undefined}
+        defaultValue={publicPort ? String(publicPort) : ""}
         hint={
-          withDomain
-            ? "Also opens this port on the server to the whole internet, without HTTPS. You don't need it if you use a domain."
-            : "Opens this port on the server to the whole internet, unencrypted. Leave it empty to keep the service private."
+          <>
+            {withDomain
+              ? "Also opens this port to the whole internet, without HTTPS. You don't need it if you use a domain."
+              : "Opens this port to the whole internet, unencrypted."}{" "}
+            {ports.length === 0 && "This node has no free ports. "}
+            {chosen !== undefined && (
+              <Link
+                href={`/nodes/${chosen}`}
+                className="font-medium underline underline-offset-4"
+              >
+                Add ports
+              </Link>
+            )}
+          </>
         }
-      />
+      >
+        <option value="">None</option>
+        {ports.map((port) => (
+          <option key={port}>{port}</option>
+        ))}
+      </SelectField>
     </>
   )
 }

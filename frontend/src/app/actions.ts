@@ -240,6 +240,23 @@ export async function removeNode(id: number): Promise<FormState> {
   return finish(await authedApi(`/nodes/${Number(id)}`, { method: "DELETE" }))
 }
 
+export async function addAllocations(
+  node: number,
+  form: FormData
+): Promise<FormState> {
+  const body = read(form)
+  const path = `/nodes/${Number(node)}/allocations`
+  return finish(await authedApi(path, { method: "POST", body }), body)
+}
+
+export async function removeAllocation(
+  node: number,
+  port: number
+): Promise<FormState> {
+  const path = `/nodes/${Number(node)}/allocations/${Number(port)}`
+  return finish(await authedApi(path, { method: "DELETE" }))
+}
+
 export async function setSignup(enabled: boolean): Promise<FormState> {
   const body = { enabled: enabled === true }
   return finish(await authedApi("/settings/signup", { method: "PUT", body }))

@@ -1,4 +1,5 @@
 mod account;
+mod allocations;
 mod auth;
 mod docker;
 mod error;
@@ -78,6 +79,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/nodes", post(nodes::create))
         .route("/api/nodes/key", get(nodes::key))
         .route("/api/nodes/{id}", delete(nodes::remove))
+        .route("/api/nodes/{id}/allocations", post(allocations::create))
+        .route(
+            "/api/nodes/{id}/allocations/{port}",
+            delete(allocations::remove),
+        )
+        .route("/api/allocations", get(allocations::list))
         .route("/api/templates", get(templates::list))
         .route("/api/services", post(services::create))
         .route(

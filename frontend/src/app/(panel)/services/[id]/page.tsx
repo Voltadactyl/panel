@@ -19,7 +19,7 @@ import { Logs } from "@/components/logs"
 import { RemoveButton } from "@/components/remove-button"
 import { ServiceStatus } from "@/components/service-status"
 import { Terminal } from "@/components/terminal"
-import type { ServiceDetails } from "@/lib/api"
+import type { Allocation, ServiceDetails } from "@/lib/api"
 import { stripAnsi } from "@/lib/format"
 import { authedApi, serverName } from "@/lib/session"
 
@@ -40,9 +40,10 @@ export default function ServicePage({ params }: Props) {
 async function Content({ params }: Props) {
   const id = Number((await params).id)
   if (!Number.isSafeInteger(id)) notFound()
-  const [result, logs] = await Promise.all([
+  const [result, logs, allocations] = await Promise.all([
     authedApi<ServiceDetails>(`/services/${id}`),
     authedApi<{ text: string }>(`/services/${id}/logs`),
+    authedApi<Allocation[]>("/allocations"),
   ])
   if (!result.ok) {
     if (result.status === 404) notFound()
@@ -166,7 +167,8 @@ async function Content({ params }: Props) {
               withDomain={service.can_have_domain}
               domain={service.domain}
               publicPort={service.public_port}
-              suggestedPort={service.port}
+              node={service.node_id}
+              allocations={allocations.ok ? allocations.data : []}
             />
           </ActionForm>
         </section>
