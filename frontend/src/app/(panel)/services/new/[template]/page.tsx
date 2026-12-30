@@ -41,6 +41,7 @@ async function Content({ params }: Props) {
   if (!allocations.ok) return <LoadError message={allocations.error} />
   const template = templates.data.find((template) => template.id === id)
   const isGitHub = id === "github"
+  const isEgg = id.startsWith("egg-")
   if (!template && !isGitHub && id !== "custom") notFound()
 
   return (
@@ -60,7 +61,9 @@ async function Content({ params }: Props) {
         {template
           ? template.kind === "database"
             ? `Runs ${template.image}. The panel makes the passwords for you.`
-            : `Runs ${template.image}.`
+            : isEgg
+              ? "Installs the game with its egg and runs it. This can take a while, because some games are large."
+              : `Runs ${template.image}.`
           : isGitHub
             ? "The panel builds the repository's Dockerfile and keeps it running."
             : "The panel downloads the image and keeps it running."}
@@ -76,7 +79,7 @@ async function Content({ params }: Props) {
           maxLength={40}
           autoComplete="off"
           autoCapitalize="none"
-          defaultValue={template?.id}
+          defaultValue={isEgg ? nameFor(template?.name) : template?.id}
           hint="Other services on the same node use this name to connect. Lowercase letters, numbers and hyphens."
         />
         {isGitHub && <SourceFields />}
@@ -84,15 +87,22 @@ async function Content({ params }: Props) {
         <AccessFields
           withDomain={!template || template.kind === "app"}
           isGame={template?.kind === "game"}
+          extraPorts={isEgg ? [] : undefined}
           nodes={nodes.data}
           allocations={allocations.data}
         />
         {template?.settings && <GameFields settings={template.settings} />}
-        <LimitFields memory={template?.memory_mb} />
+        <LimitFields memory={template?.memory_mb} needsMemory={isEgg} />
         {template?.eula && <EulaField url={template.eula} />}
       </ActionForm>
     </div>
   )
+}
+
+/** A name for a service from an egg, whose own name can have any letters. */
+function nameFor(egg = "") {
+  const name = egg.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+  return name.slice(0, 40).replace(/^-|-$/g, "")
 }
 
 function CustomFields({ withImage }: { withImage: boolean }) {

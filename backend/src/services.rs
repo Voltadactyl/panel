@@ -9,10 +9,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use bollard::{
-    Docker,
-    query_parameters::{RestartContainerOptions, StopContainerOptions},
-};
+use bollard::{Docker, query_parameters::RestartContainerOptions};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Row as _};
@@ -21,9 +18,10 @@ use tokio::{sync::Mutex as AsyncMutex, time::timeout};
 use crate::{
     AppState,
     activity::Log,
-    addons,
+    addons, allocations,
     auth::{CurrentUser, random_hex},
-    backups, databases, disk, docker,
+    backups, databases, disk, docker, eggs,
+    eggs::Egg,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
     members, nodes, players, properties,
@@ -50,6 +48,8 @@ pub struct Runtime {
     disks: Mutex<HashMap<String, u64>>,
     /// Why moving a service to another node failed.
     move_errors: Mutex<HashMap<i64, String>>,
+    /// What the last install of services from eggs printed.
+    installs: Mutex<HashMap<i64, String>>,
     /// Why the panel couldn't look for new commits.
     check_errors: Mutex<HashMap<i64, String>>,
 }
@@ -80,6 +80,12 @@ impl Runtime {
 
     fn move_errors(&self) -> MutexGuard<'_, HashMap<i64, String>> {
         self.move_errors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn installs(&self) -> MutexGuard<'_, HashMap<i64, String>> {
+        self.installs
             .lock()
             .unwrap_or_else(|error| error.into_inner())
     }
@@ -135,12 +141,13 @@ impl Drop for Claim {
 
 const COLUMNS: &str = "id, name, template, image, port, public_port, domain, env, container,
                        memory_mb, cpu_millis, disk_mb, suspended, node_id,
+                       egg, installed, extra_ports,
                        (SELECT name FROM nodes WHERE nodes.id = node_id) AS node_name,
                        (SELECT host FROM nodes WHERE nodes.id = node_id) AS node_host,
                        (SELECT image FROM sources WHERE service_id = services.id) AS built_image,
                        extract(epoch FROM created_at)::bigint AS created_at";
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct Row {
     id: i64,
     name: String,
@@ -156,6 +163,12 @@ struct Row {
     disk_mb: Option<i32>,
     suspended: bool,
     node_id: i64,
+    /// Where it came from, if that's an egg.
+    egg: Option<sqlx::types::Json<Egg>>,
+    /// Whether the egg's own script has run.
+    installed: bool,
+    /// More public ports, for games from eggs.
+    extra_ports: Vec<i32>,
     node_name: String,
     node_host: Option<String>,
     /// The image the panel made, for services that are built from code.
@@ -174,7 +187,23 @@ impl Row {
         Ok(())
     }
 
+    fn place(&self, docker: &Docker) -> Place {
+        Place {
+            docker: docker.clone(),
+            container: self.container.clone(),
+            name: self.name.clone(),
+        }
+    }
+
+    /// The environment of a game from this egg.
+    fn egg_env(&self, egg: &Egg) -> Env {
+        egg.env(&self.env, self.port, self.memory_mb, &self.container)
+    }
+
     fn spec(mut self) -> docker::Spec {
+        if let Some(egg) = self.egg.take() {
+            return self.egg_spec(&egg);
+        }
         self.env.0.extend(templates::derived_env(
             &self.template,
             self.domain.as_deref(),
@@ -194,15 +223,13 @@ impl Row {
                 |game| game.ports.iter().map(|&port| port.into()).collect(),
             ),
             is_game: game.is_some(),
+            same_ports: Vec::new(),
+            user: None,
+            stop: None,
             entrypoint: templates::entrypoint(&self.template),
             command: templates::command(&self.template, &self.env),
             data: template.and_then(|template| template.data),
-            env: self
-                .env
-                .0
-                .iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect(),
+            env: lines(&self.env),
             container: self.container,
             name: self.name,
             is_built: self.built_image.is_some(),
@@ -210,6 +237,34 @@ impl Row {
             port: self.port,
             public_port: self.public_port,
             domain: self.domain,
+            limits: docker::Limits {
+                memory_mb: self.memory_mb,
+                cpu_millis: self.cpu_millis,
+            },
+            is_suspended: self.suspended,
+        }
+    }
+
+    fn egg_spec(self, egg: &Egg) -> docker::Spec {
+        let mut same_ports = self.extra_ports.clone();
+        same_ports.extend(self.public_port);
+        docker::Spec {
+            open: Vec::new(),
+            same_ports,
+            is_game: true,
+            user: Some(eggs::USER),
+            stop: eggs::stop(egg),
+            entrypoint: None,
+            command: None,
+            data: Some(eggs::HOME),
+            env: lines(&self.egg_env(egg)),
+            container: self.container,
+            name: self.name,
+            is_built: false,
+            image: self.image,
+            port: self.port,
+            public_port: None,
+            domain: None,
             limits: docker::Limits {
                 memory_mb: self.memory_mb,
                 cpu_millis: self.cpu_millis,
@@ -261,7 +316,7 @@ pub struct Service {
     node: Option<String>,
     /// Unix timestamp in seconds.
     created_at: i64,
-    /// building, starting, moving, reinstalling, backing_up, restoring, stopping, removing, running,
+    /// building, installing, starting, moving, reinstalling, backing_up, restoring, stopping, removing, running,
     /// crashing, stopped, suspended, failed or unknown.
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -304,6 +359,13 @@ pub struct ServiceDetails {
     has_properties: bool,
     /// Whether the panel can show its players.
     has_players: bool,
+    /// The name of the egg it's from.
+    egg: Option<String>,
+    /// What can be chosen for a game from an egg.
+    egg_settings: Option<Vec<eggs::Setting>>,
+    extra_ports: Vec<i32>,
+    /// What the egg's script printed, until the panel restarts.
+    install_log: Option<String>,
 }
 
 async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
@@ -332,7 +394,7 @@ pub async fn is_up(state: &AppState, id: i64) -> Result<bool, ApiError> {
 /// Checks that a service can get this command, without sending it.
 pub async fn takes_command(state: &AppState, id: i64, command: &str) -> Result<(), ApiError> {
     let row = find(state, id).await?;
-    check_command(&row.template, command).map(drop)
+    check_command(&row, command).map(drop)
 }
 
 /// A service that nothing else can happen to in the meantime.
@@ -368,6 +430,11 @@ pub async fn name_of(state: &AppState, id: i64) -> Result<String, ApiError> {
 pub async fn software(state: &AppState, id: i64) -> Result<(String, Env), ApiError> {
     let row = find(state, id).await?;
     Ok((row.template, row.env.0))
+}
+
+/// The egg a service is from, if any.
+pub async fn egg(state: &AppState, id: i64) -> Result<Option<Egg>, ApiError> {
+    Ok(find(state, id).await?.egg.map(|egg| egg.0))
 }
 
 /// Changes the variables of a service, which replaces its container.
@@ -484,12 +551,21 @@ pub async fn show(
     let can_have_domain = can_have_domain(&row.template);
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
     let states = states(&state, row.node_id).await;
-    let settings = game(&row.template).map_or_else(Env::new, |game| {
+    let egg = row.egg.as_ref();
+    let install_log = state.runtime.installs().get(&id).cloned();
+    let has_properties = egg.map_or_else(
+        || properties::path(&row.template).is_some(),
+        |egg| egg.has_properties(),
+    );
+    let of_egg = egg.map(|egg| egg.chosen(&row.image, &row.env));
+    let of_game = |game: &templates::Game| {
         let names = game.settings.iter().map(|setting| setting.name);
         names
             .filter_map(|name| Some((name.into(), row.env.get(name)?.clone())))
             .collect()
-    });
+    };
+    let settings = of_egg.or_else(|| game(&row.template).map(of_game));
+    let settings = settings.unwrap_or_default();
     let variables = is_custom(&row.template).then(|| write_variables(&row.env));
     let memory_mb = row.memory_mb;
     let disk_mb = row.disk_mb;
@@ -498,9 +574,16 @@ pub async fn show(
     let (node_id, node_host) = (row.node_id, row.node_host.clone());
     let mut details = ServiceDetails {
         permissions: permissions.unwrap_or_default(),
-        kind: templates::find(&row.template).map(|template| template.kind),
+        kind: match egg {
+            Some(_) => Some("game"),
+            None => templates::find(&row.template).map(|template| template.kind),
+        },
+        egg: egg.map(|egg| egg.name.clone()),
+        egg_settings: egg.map(|egg| egg.settings()),
+        extra_ports: row.extra_ports.clone(),
+        install_log,
         has_software: addons::is_for(&row.template),
-        has_properties: properties::path(&row.template).is_some(),
+        has_properties,
         has_players: players::is_for(&row.template),
         service: row.describe(work.as_ref(), states.as_ref()),
         node_id,
@@ -528,6 +611,12 @@ pub async fn show(
         details.check_error = None;
         details.move_error = None;
         details.used_by.clear();
+        if details.egg_settings.take().is_some() {
+            details.settings.clear();
+        }
+        if !details.permissions.iter().any(|one| one == "console") {
+            details.install_log = None;
+        }
     }
     Ok(Json(details))
 }
@@ -545,7 +634,8 @@ fn game(template: &str) -> Option<&'static templates::Game> {
 }
 
 fn can_have_domain(template: &str) -> bool {
-    templates::find(template).is_none_or(|template| template.kind == "app")
+    template != eggs::TEMPLATE
+        && templates::find(template).is_none_or(|template| template.kind == "app")
 }
 
 /// How to reach a service from outside.
@@ -554,9 +644,55 @@ pub struct Access {
     public_port: Option<u16>,
     #[serde(default)]
     domain: String,
+    /// More ports for a game from an egg, such as `27016, 28016`.
+    extra_ports: Option<String>,
 }
 
 impl Access {
+    /// The extra ports to save, or nothing if they stay the same. They have to be free for this
+    /// service, which has no id yet if it's new.
+    async fn check_extra(
+        &self,
+        state: &AppState,
+        node: i64,
+        id: Option<i64>,
+    ) -> Result<Option<Vec<i32>>, ApiError> {
+        let text = match &self.extra_ports {
+            None => return Ok(None),
+            Some(text) if text.trim().is_empty() => return Ok(Some(Vec::new())),
+            Some(text) => text,
+        };
+        let ports = allocations::read_ports(text)?;
+        if ports.len() > 20 {
+            return Err(ApiError::Invalid("Use at most 20 extra ports."));
+        }
+        let public_port = self.public_port.map(i32::from);
+        if ports.iter().any(|port| Some(*port) == public_port) {
+            return Err(ApiError::Invalid(
+                "The public port is already open. Leave it out of the extra ports.",
+            ));
+        }
+        let taken: Option<i32> = sqlx::query_scalar(
+            "SELECT port FROM unnest($1::INTEGER[]) AS port
+             WHERE NOT EXISTS (SELECT 1 FROM allocations a WHERE a.node_id = $2 AND a.port = port.port)
+                OR EXISTS (SELECT 1 FROM services s
+                           WHERE s.node_id = $2 AND s.id IS DISTINCT FROM $3
+                             AND (s.public_port = port.port OR port.port = ANY(s.extra_ports)))
+             LIMIT 1",
+        )
+        .bind(&ports)
+        .bind(node)
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+        match taken {
+            Some(port) => Err(ApiError::Refused(format!(
+                "Port {port} isn't free on this node. Add it on the node's page, or use another one."
+            ))),
+            None => Ok(Some(ports)),
+        }
+    }
+
     /// The public port and domain to save.
     async fn check(
         &self,
@@ -564,11 +700,26 @@ impl Access {
         template: &str,
         env: &Env,
         node: i64,
+        id: Option<i64>,
     ) -> Result<(Option<i32>, Option<String>), ApiError> {
         if self.public_port == Some(0) {
             return Err(ApiError::Invalid("Enter a public port from 1 to 65535."));
         }
-        if game(template).is_some() {
+        let is_extra: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM services WHERE node_id = $1 AND $2 = ANY(extra_ports)
+                                                     AND id IS DISTINCT FROM $3)",
+        )
+        .bind(node)
+        .bind(self.public_port.map(i32::from))
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+        if is_extra {
+            return Err(ApiError::Conflict(
+                "Another service on this node already uses this public port.",
+            ));
+        }
+        if game(template).is_some() || template == eggs::TEMPLATE {
             if templates::is_behind_proxy(env) {
                 return Ok((None, None));
             }
@@ -708,7 +859,7 @@ pub struct NewService {
 
 impl NewService {
     /// The image, port and environment to run.
-    fn settings(&self) -> Result<(String, u16, Env), ApiError> {
+    fn settings(&self, egg: Option<&Egg>) -> Result<(String, u16, Env), ApiError> {
         let name_ok = (1..=40).contains(&self.name.len())
             && !self.name.starts_with('-')
             && !self.name.ends_with('-')
@@ -720,6 +871,17 @@ impl NewService {
             return Err(ApiError::Invalid(
                 "Use 1 to 40 lowercase letters, numbers or hyphens for the name. It can't start or end with a hyphen.",
             ));
+        }
+        if let Some(egg) = egg {
+            if egg.eula().is_some() && !self.accept_eula {
+                return Err(ApiError::Invalid("Accept the license agreement first."));
+            }
+            if self.limits.memory_mb.is_none() {
+                return Err(NEEDS_MEMORY);
+            }
+            let (image, env) = egg.choose(&self.settings)?;
+            // It listens on its public port.
+            return Ok((image, self.access.public_port.unwrap_or(0), env));
         }
         if !is_custom(&self.template) {
             let template = templates::find(&self.template)
@@ -749,16 +911,22 @@ impl NewService {
     }
 }
 
-fn is_image(text: &str) -> bool {
+/// Many eggs give this number to the game, which then doesn't start without one.
+const NEEDS_MEMORY: ApiError = ApiError::Invalid("Enter a memory limit. This game needs one.");
+
+/// Writes variables the way Docker takes them.
+fn lines(env: &Env) -> Vec<String> {
+    env.iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect()
+}
+
+pub fn is_image(text: &str) -> bool {
     (1..=255).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
 fn write_variables(env: &Env) -> String {
-    let lines: Vec<_> = env
-        .iter()
-        .map(|(name, value)| format!("{name}={value}"))
-        .collect();
-    lines.join("\n")
+    lines(env).join("\n")
 }
 
 fn read_variables(text: &str) -> Result<Env, ApiError> {
@@ -785,12 +953,23 @@ pub struct Created {
 pub async fn create(
     State(state): State<AppState>,
     log: Log,
-    Json(new): Json<NewService>,
+    Json(mut new): Json<NewService>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
-    let (image, port, env) = new.settings()?;
+    let egg = eggs::find(&state, &new.template).await?;
+    let (image, port, env) = new.settings(egg.as_ref())?;
+    if egg.is_some() {
+        new.template = eggs::TEMPLATE.into();
+    }
     let (memory_mb, cpu_millis) = new.limits.check()?;
     let node = new.node_id.unwrap_or(state.nodes.local);
-    let (public_port, domain) = new.access.check(&state, &new.template, &env, node).await?;
+    let (public_port, domain) = new
+        .access
+        .check(&state, &new.template, &env, node, None)
+        .await?;
+    let extra_ports = match egg {
+        Some(_) => new.access.check_extra(&state, node, None).await?,
+        None => None,
+    };
     state.nodes.docker(node).await?;
     let source = if new.template == GITHUB {
         Some(new.source.check(Sealed(String::new())).await?)
@@ -801,8 +980,8 @@ pub async fn create(
     let container = format!("voltadactyl-{}-{}", new.name, random_hex(4)?);
     let query = format!(
         "INSERT INTO services (name, template, image, port, public_port, domain, env, container, node_id,
-                               memory_mb, cpu_millis, disk_mb)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING {COLUMNS}"
+                               memory_mb, cpu_millis, disk_mb, egg, extra_ports)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING {COLUMNS}"
     );
     let mut transaction = state.db.begin().await?;
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -818,6 +997,8 @@ pub async fn create(
         .bind(memory_mb)
         .bind(cpu_millis)
         .bind(new.limits.disk_mb)
+        .bind(egg.map(sqlx::types::Json))
+        .bind(extra_ports.unwrap_or_default())
         .fetch_one(&mut *transaction)
         .await
         .map_err(taken)?;
@@ -1120,9 +1301,8 @@ async fn stop_full(state: &AppState, row: &Row, used: u64, limit: i32) {
     let Ok(docker) = state.nodes.docker(row.node_id).await else {
         return;
     };
-    let options = None::<StopContainerOptions>;
-    match docker.stop_container(&row.container, options).await {
-        Ok(_) => {
+    match docker::stop(&docker, &row.container).await {
+        Ok(()) => {
             claim.fail(format!(
                 "It used {used} MB of disk space and its limit is {limit} MB, so the panel stopped it. \
                  Raise the limit, or start it and free up space within a minute."
@@ -1141,19 +1321,138 @@ fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
     if row.template == GITHUB && row.built_image.is_none() {
         return deploy_in_background(state, row.id);
     }
-    let claim = state.runtime.claim(row.id, "starting")?;
-    let nodes = state.nodes.clone();
+    let doing = match row.egg {
+        Some(_) if !row.installed => "installing",
+        _ => "starting",
+    };
+    let claim = state.runtime.claim(row.id, doing)?;
+    let state = state.clone();
     tokio::spawn(async move {
-        let Ok(docker) = nodes.docker(row.node_id).await else {
+        let Ok(docker) = state.nodes.docker(row.node_id).await else {
             return claim.fail("The panel can't reach this node.".into());
         };
         let name = row.name.clone();
-        if let Err(error) = docker::start(&docker, row.spec()).await {
-            tracing::error!(%error, name, "couldn't start a service");
-            claim.fail(docker::explain(&error));
+        if let Err(reason) = launch(&state, &docker, row).await {
+            tracing::error!(reason, name, "couldn't start a service");
+            claim.fail(reason);
         }
     });
     Ok(())
+}
+
+/// Starts a service. Games from eggs are installed first if they aren't yet.
+async fn launch(state: &AppState, docker: &Docker, row: Row) -> Result<(), String> {
+    let explain = |error: bollard::errors::Error| docker::explain(&error);
+    let Some(egg) = row.egg.clone() else {
+        return docker::start(docker, row.spec()).await.map_err(explain);
+    };
+    if !row.installed {
+        install(state, docker, &row, &egg).await?;
+        sqlx::query("UPDATE services SET installed = TRUE WHERE id = $1")
+            .bind(row.id)
+            .execute(&state.db)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, id = row.id, "couldn't save an install");
+                "Something went wrong in the panel. Check its logs."
+            })?;
+    }
+    docker::prepare(docker, row.clone().spec())
+        .await
+        .map_err(explain)?;
+    configure(docker, &row).await?;
+    docker::start_again(docker, &row.container)
+        .await
+        .map_err(explain)
+}
+
+/// How long the script of an egg may take. Some games are large.
+const INSTALL_TIME: Duration = Duration::from_secs(3 * 60 * 60);
+
+async fn install(state: &AppState, docker: &Docker, row: &Row, egg: &Egg) -> Result<(), String> {
+    let id = row.id;
+    let show = |text: String| {
+        state.runtime.installs().insert(id, text);
+    };
+    show(String::new());
+    if let Some(install) = &egg.install {
+        let env = lines(&row.egg_env(egg));
+        let work = docker::install(docker, &row.container, install, env);
+        let follow = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if let Ok(text) = docker::install_log(docker, &row.container).await
+                    && !text.is_empty()
+                {
+                    show(text);
+                }
+            }
+        };
+        let done = tokio::select! {
+            done = timeout(INSTALL_TIME, work) => done,
+            () = follow => unreachable!("it never ends by itself"),
+        };
+        let Ok(done) = done else {
+            let _ = docker::stop_install(docker, &row.container).await;
+            return Err("Installing it took more than three hours, so it was stopped.".into());
+        };
+        let (code, mut text) = done?;
+        // Many scripts end with an error although everything worked, so Pterodactyl goes on too.
+        if let Some(code) = code.filter(|&code| code != 0) {
+            text += &format!("\nThe install script ended with code {code}.");
+        }
+        show(text);
+    }
+    docker::give_files(docker, &row.container, eggs::USER).await
+}
+
+/// Prepares the files of a game from an egg for its next start.
+async fn configure(docker: &Docker, row: &Row) -> Result<(), String> {
+    let Some(egg) = &row.egg else { return Ok(()) };
+    egg.configure(&row.place(docker), &row.egg_env(egg))
+        .await
+        .map_err(|error| match error {
+            ApiError::Docker(reason) => reason,
+            error => {
+                tracing::error!(?error, id = row.id, "couldn't prepare a service's files");
+                "The panel couldn't prepare its files.".into()
+            }
+        })
+}
+
+/// Runs a game from an egg with new settings. If that fails, it goes back to the old ones.
+async fn replace_egg(docker: &Docker, old: Row, new: Row) -> Result<(), String> {
+    let explain = |error: bollard::errors::Error| docker::explain(&error);
+    let container = &old.container;
+    let found = docker::inspect(docker, container).await.map_err(explain)?;
+    if found.is_none() {
+        return Ok(());
+    }
+    if old.image != new.image {
+        docker::pull(docker, &new.image).await.map_err(explain)?;
+    }
+    let was_running = docker::is_running(docker, container)
+        .await
+        .map_err(explain)?;
+    docker::stop(docker, container).await.map_err(explain)?;
+    let run = async |row: Row| {
+        // While it's stopped, because games also write these files.
+        configure(docker, &row).await?;
+        docker::deploy(docker, row.spec()).await.map_err(explain)?;
+        if was_running {
+            docker::start_again(docker, container)
+                .await
+                .map_err(explain)?;
+        }
+        Ok(())
+    };
+    let result = run(new).await;
+    if result.is_err()
+        && let Err(reason) = run(old.clone()).await
+    {
+        tracing::error!(reason, id = old.id, "couldn't go back to the old settings");
+    }
+    result
 }
 
 pub async fn start(
@@ -1180,10 +1479,18 @@ pub async fn reinstall(
     row.check_active()?;
     let docker = state.nodes.docker(row.node_id).await?;
     let claim = state.runtime.claim(id, "reinstalling")?;
+    // First, so that it's also installed again if this is cut short.
+    sqlx::query("UPDATE services SET installed = FALSE WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
     log.write("Reinstalled service", &row.name).await;
     tokio::spawn(async move {
         let work = async {
-            docker::remove(&docker, &row.container).await?;
+            let explain = |error| docker::explain(&error);
+            docker::remove(&docker, &row.container)
+                .await
+                .map_err(explain)?;
             if let Err(error) = databases::forget(&state, id).await {
                 tracing::error!(%error, id, "couldn't forget the databases on a service");
             }
@@ -1191,11 +1498,15 @@ pub async fn reinstall(
             if row.template == GITHUB && row.built_image.is_none() {
                 return Ok(());
             }
-            docker::start(&docker, row.spec()).await
+            let row = Row {
+                installed: false,
+                ..row
+            };
+            launch(&state, &docker, row).await
         };
-        if let Err(error) = work.await {
-            tracing::error!(%error, id, "couldn't reinstall a service");
-            claim.fail(docker::explain(&error));
+        if let Err(reason) = work.await {
+            tracing::error!(reason, id, "couldn't reinstall a service");
+            claim.fail(reason);
         }
     });
     Ok(StatusCode::ACCEPTED)
@@ -1226,9 +1537,10 @@ pub async fn move_to(
     let access = Access {
         public_port: new.public_port,
         domain: row.domain.clone().unwrap_or_default(),
+        extra_ports: None,
     };
     let (public_port, _) = access
-        .check(&state, &row.template, &row.env, new.node_id)
+        .check(&state, &row.template, &row.env, new.node_id, None)
         .await?;
     // Checked again when it's saved, but by then a lot of data has been copied.
     if let Some(port) = public_port {
@@ -1251,26 +1563,77 @@ pub async fn move_to(
         .await;
     tokio::spawn(async move {
         let _claim = claim;
+        let old = row.clone();
         row.public_port = public_port;
+        if row.egg.is_some() {
+            row.port = public_port.unwrap_or(row.port);
+            row.extra_ports.clear();
+        }
         let save = async {
-            let saved =
-                sqlx::query("UPDATE services SET node_id = $2, public_port = $3 WHERE id = $1")
-                    .bind(id)
-                    .bind(new.node_id)
-                    .bind(public_port)
-                    .execute(&state.db)
-                    .await;
+            let saved = sqlx::query(
+                "UPDATE services SET node_id = $2, public_port = $3, port = $4, extra_ports = $5
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(new.node_id)
+            .bind(public_port)
+            .bind(row.port)
+            .bind(&row.extra_ports)
+            .execute(&state.db)
+            .await;
             saved.map(drop).map_err(|error| {
                 tracing::error!(%error, id, "couldn't save a move");
                 "The port or node was changed in the meantime.".to_owned()
             })
         };
-        if let Err(reason) = docker::transfer(&from, &to, row.spec(), save).await {
+        let moved = if row.egg.is_some() {
+            move_egg(&from, &to, old, row.clone(), save).await
+        } else {
+            docker::transfer(&from, &to, row.clone().spec(), save).await
+        };
+        if let Err(reason) = moved {
             tracing::warn!(reason, id, "couldn't move a service");
             state.runtime.move_errors().insert(id, reason);
         }
     });
     Ok(StatusCode::ACCEPTED)
+}
+
+/// Moves a game from an egg, whose files have to get the new port while it's stopped.
+async fn move_egg(
+    from: &Docker,
+    to: &Docker,
+    old: Row,
+    new: Row,
+    save: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let explain = |error: bollard::errors::Error| docker::explain(&error);
+    let container = &old.container;
+    let exists = docker::inspect(from, container).await.map_err(explain)?;
+    if exists.is_none() {
+        return save.await;
+    }
+    let was_running = docker::is_running(from, container).await.map_err(explain)?;
+    docker::stop(from, container).await.map_err(explain)?;
+    let work = async {
+        configure(from, &new).await?;
+        docker::transfer(from, to, new.spec(), save).await
+    };
+    let result = work.await;
+    let docker = match &result {
+        Ok(()) => to,
+        Err(_) => {
+            if let Err(reason) = configure(from, &old).await {
+                tracing::error!(reason, id = old.id, "couldn't put back a game's files");
+            }
+            from
+        }
+    };
+    if was_running {
+        let started = docker::start_again(docker, container).await;
+        return result.and(started.map_err(explain));
+    }
+    result
 }
 
 /// Stops a service until it's unsuspended.
@@ -1320,15 +1683,24 @@ pub async fn set_access(
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     let (public_port, domain) = access
-        .check(&state, &row.template, &row.env, row.node_id)
+        .check(&state, &row.template, &row.env, row.node_id, Some(id))
         .await?;
-    if (public_port, &domain) == (row.public_port, &row.domain) {
+    let extra_ports = match row.egg {
+        Some(_) => access.check_extra(&state, row.node_id, Some(id)).await?,
+        None => None,
+    };
+    let extra_ports = extra_ports.unwrap_or_else(|| row.extra_ports.clone());
+    if (public_port, &domain, &extra_ports) == (row.public_port, &row.domain, &row.extra_ports) {
         return Ok(StatusCode::NO_CONTENT);
     }
     let name = row.name;
     change(state, id, move |row| {
         row.public_port = public_port;
         row.domain = domain;
+        row.extra_ports = extra_ports;
+        if row.egg.is_some() {
+            row.port = public_port.unwrap_or(row.port);
+        }
     })
     .await?;
     log.write("Changed the access of", &name).await;
@@ -1359,7 +1731,15 @@ pub async fn set_settings(
         Some(text) if is_custom(&row.template) => read_variables(text)?,
         _ => row.env.0.clone(),
     };
-    if let Some(game) = game(&row.template) {
+    let mut image = row.image.clone();
+    if let Some(egg) = &row.egg {
+        if memory_mb.is_none() {
+            return Err(NEEDS_MEMORY);
+        }
+        let mut chosen = egg.chosen(&row.image, &row.env);
+        chosen.extend(new.settings);
+        (image, env) = egg.choose(&chosen)?;
+    } else if let Some(game) = game(&row.template) {
         // What's left out stays the way it is.
         let mut chosen = row.env.0.clone();
         chosen.extend(new.settings);
@@ -1374,13 +1754,16 @@ pub async fn set_settings(
             .await?;
         log.write("Changed the disk limit of", &row.name).await;
     }
-    if (memory_mb, cpu_millis, &env) == (row.memory_mb, row.cpu_millis, &row.env.0) {
+    if (memory_mb, cpu_millis, &env, &image)
+        == (row.memory_mb, row.cpu_millis, &row.env.0, &row.image)
+    {
         return Ok(StatusCode::NO_CONTENT);
     }
     change(state, id, move |row| {
         row.memory_mb = memory_mb;
         row.cpu_millis = cpu_millis;
         row.env.0 = env;
+        row.image = image;
         if templates::is_behind_proxy(&row.env) {
             row.public_port = None;
         }
@@ -1402,11 +1785,12 @@ async fn change(
         let _claim = claim;
         let mut row = find(&state, id).await?;
         let docker = state.nodes.docker(row.node_id).await?;
+        let old = row.clone();
         edit(&mut row);
         let mut transaction = state.db.begin().await?;
         sqlx::query(
             "UPDATE services SET public_port = $2, domain = $3, env = $4, memory_mb = $5,
-                                 cpu_millis = $6
+                                 cpu_millis = $6, image = $7, port = $8, extra_ports = $9
              WHERE id = $1",
         )
         .bind(id)
@@ -1415,10 +1799,20 @@ async fn change(
         .bind(&row.env)
         .bind(row.memory_mb)
         .bind(row.cpu_millis)
+        .bind(&row.image)
+        .bind(row.port)
+        .bind(&row.extra_ports)
         .execute(&mut *transaction)
         .await
         .map_err(taken)?;
         // Only saved once the new container runs, because a failure brings back the old one.
+        if row.egg.is_some() {
+            replace_egg(&docker, old, row)
+                .await
+                .map_err(ApiError::Docker)?;
+            transaction.commit().await?;
+            return Ok(());
+        }
         docker::replace(&docker, row.spec())
             .await
             .map_err(|error| {
@@ -1439,8 +1833,7 @@ pub async fn stop(
     let row = find(&state, id).await?;
     let docker = state.nodes.docker(row.node_id).await?;
     let _claim = state.runtime.claim(id, "stopping")?;
-    docker
-        .stop_container(&row.container, None::<StopContainerOptions>)
+    docker::stop(&docker, &row.container)
         .await
         .map_err(ApiError::internal)?;
     log.write("Stopped service", &row.name).await;
@@ -1456,6 +1849,17 @@ pub async fn restart(
     row.check_active()?;
     let docker = state.nodes.docker(row.node_id).await?;
     let _claim = state.runtime.claim(id, "starting")?;
+    if row.egg.is_some() {
+        let name = row.name.clone();
+        docker::stop(&docker, &row.container)
+            .await
+            .map_err(ApiError::internal)?;
+        launch(&state, &docker, row)
+            .await
+            .map_err(ApiError::Docker)?;
+        log.write("Restarted service", &name).await;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     docker
         .restart_container(&row.container, None::<RestartContainerOptions>)
         .await
@@ -1527,10 +1931,23 @@ pub async fn run_command(state: &AppState, id: i64, command: &str) -> Result<Str
 }
 
 async fn send_command(state: &AppState, row: &Row, command: &str) -> Result<String, ApiError> {
-    let command = check_command(&row.template, command)?;
+    let command = check_command(row, command)?;
     let docker = state.nodes.docker(row.node_id).await?;
+    let Some(script) = command.script else {
+        let is_running = docker::is_running(&docker, &row.container)
+            .await
+            .map_err(ApiError::internal)?;
+        if !is_running {
+            return Err(ApiError::Conflict("It isn't running. Start it first."));
+        }
+        docker::type_in(&docker, &row.container, command.text)
+            .await
+            .map_err(ApiError::internal)?;
+        // The game only answers in its output.
+        return Ok(String::new());
+    };
     let env = vec![format!("COMMAND={}", command.text)];
-    docker::run(&docker, &row.container, command.script, env)
+    docker::run(&docker, &row.container, script, env)
         .await
         .map_err(|reason| ApiError::Docker(format!("{} said: {reason}", row.name)))
 }
@@ -1538,12 +1955,15 @@ async fn send_command(state: &AppState, row: &Row, command: &str) -> Result<Stri
 /// A command for a game, and the script that passes it on.
 struct Checked<'a> {
     text: &'a str,
-    script: &'static str,
+    /// Nothing for games that read commands from their terminal.
+    script: Option<&'static str>,
 }
 
-fn check_command<'a>(template: &str, command: &'a str) -> Result<Checked<'a>, ApiError> {
-    let game = templates::find(template).and_then(|template| template.game.as_ref());
-    let game = game.ok_or(ApiError::Conflict("Only game servers take commands."))?;
+fn check_command<'a>(row: &Row, command: &'a str) -> Result<Checked<'a>, ApiError> {
+    let game = game(&row.template);
+    if game.is_none() && row.egg.is_none() {
+        return Err(ApiError::Conflict("Only game servers take commands."));
+    }
     let text = command.trim();
     if text.is_empty() || text.len() > 1000 || text.contains(char::is_control) {
         return Err(ApiError::Invalid(
@@ -1552,7 +1972,7 @@ fn check_command<'a>(template: &str, command: &'a str) -> Result<Checked<'a>, Ap
     }
     Ok(Checked {
         text,
-        script: game.console,
+        script: game.map(|game| game.console),
     })
 }
 

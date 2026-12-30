@@ -5,11 +5,14 @@ import { formatBytes } from "@/lib/format"
 /** How much of its node a service may use. */
 export function LimitFields({
   memory,
+  needsMemory = false,
   cpus,
   disk,
   diskUsed,
 }: {
   memory?: number | null
+  /** Games from eggs don't start without it. */
+  needsMemory?: boolean
   cpus?: number | null
   disk?: number | null
   /** In bytes. */
@@ -22,7 +25,8 @@ export function LimitFields({
         name="memory_mb"
         type="number"
         min={64}
-        placeholder="No limit"
+        required={needsMemory}
+        placeholder={needsMemory ? undefined : "No limit"}
         defaultValue={memory ? String(memory) : undefined}
         hint="1024 MB is 1 GB. A service that needs more is stopped and started again."
       />
@@ -70,7 +74,7 @@ export function GameFields({
   settings: Game["settings"]
   values?: Record<string, string>
 }) {
-  return settings.map(({ name, label, kind, hint, ...setting }) => {
+  return settings.map(({ name, label, kind, hint, optional, ...setting }) => {
     const props = {
       label,
       name: `setting.${name}`,
@@ -92,11 +96,11 @@ export function GameFields({
       <Field
         key={name}
         {...props}
-        required
+        required={!optional}
         autoComplete="off"
         {...(kind === "number"
           ? { type: "number", min: 1, max: 1000 }
-          : { maxLength: kind === "names" ? 500 : 60 })}
+          : { maxLength: { names: 500, line: 4000, text: 60 }[kind] })}
       />
     )
   })

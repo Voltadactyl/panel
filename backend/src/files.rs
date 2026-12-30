@@ -21,7 +21,13 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::io::{ReaderStream, StreamReader};
 
-use crate::{AppState, activity::Log, docker, error::ApiError, services};
+use crate::{
+    AppState,
+    activity::Log,
+    docker,
+    error::ApiError,
+    services::{self, Place},
+};
 
 /// The largest file to edit in the browser, in bytes.
 const MOST_TEXT: u64 = 1024 * 1024;
@@ -37,7 +43,11 @@ pub struct Files {
 
 impl Files {
     pub async fn open(state: &AppState, id: i64) -> Result<Self, ApiError> {
-        let place = services::files(state, id).await?;
+        Self::at(&services::files(state, id).await?).await
+    }
+
+    /// Like [`Self::open`], for the panel's own work on a service.
+    pub async fn at(place: &Place) -> Result<Self, ApiError> {
         let (stream, folders) = docker::open_files(&place.docker, &place.container)
             .await
             .map_err(ApiError::Docker)?;
@@ -47,7 +57,7 @@ impl Files {
         Ok(Self {
             sftp,
             folders,
-            service: place.name,
+            service: place.name.clone(),
         })
     }
 

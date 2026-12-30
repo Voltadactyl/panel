@@ -14,6 +14,7 @@ export function AccessFields({
   isGame = false,
   domain,
   publicPort,
+  extraPorts,
   allocations,
   ...placement
 }: {
@@ -25,6 +26,8 @@ export function AccessFields({
   isGame?: boolean
   domain?: string | null
   publicPort?: number | null
+  /** Only for games from eggs, which can need more than one. */
+  extraPorts?: number[]
   allocations: Allocation[]
 } & (
   | { /** The nodes to choose from. */ nodes: Node[] }
@@ -103,6 +106,17 @@ export function AccessFields({
             <option key={port}>{port}</option>
           ))}
         </SelectField>
+      )}
+      {extraPorts && (
+        <Field
+          label="Extra ports"
+          name="extra_ports"
+          maxLength={200}
+          autoComplete="off"
+          placeholder="27016, 28016"
+          defaultValue={extraPorts.join(", ")}
+          hint="Optional, for games that need more than one, such as Rust and Valheim. Use free ports of this node, and enter the same numbers in the game's settings."
+        />
       )}
     </>
   )

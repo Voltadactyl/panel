@@ -84,7 +84,9 @@ function TemplateMenu({
           >
             <span>
               <span className="block font-semibold">{name}</span>
-              <span className="block text-muted-foreground">{description}</span>
+              <span className="line-clamp-2 text-muted-foreground">
+                {description}
+              </span>
             </span>
           </DropdownMenuItem>
         ))}

@@ -53,6 +53,7 @@ async function ServiceSettings({ service }: { service: ServiceDetails }) {
     ? templates.data.find(({ id }) => id === service.template)
     : undefined
   const { id } = service
+  const settings = service.egg_settings ?? template?.settings
 
   return (
     <section>
@@ -71,10 +72,10 @@ async function ServiceSettings({ service }: { service: ServiceDetails }) {
         {service.variables !== null && (
           <VariablesField defaultValue={service.variables} />
         )}
-        {template?.settings && (
+        {settings && (
           <GameFields
             // These are under Software.
-            settings={template.settings.filter(
+            settings={settings.filter(
               ({ name }) =>
                 !service.has_software || !["TYPE", "VERSION"].includes(name)
             )}
@@ -83,6 +84,7 @@ async function ServiceSettings({ service }: { service: ServiceDetails }) {
         )}
         <LimitFields
           memory={service.memory_mb}
+          needsMemory={!!service.egg}
           cpus={service.cpus}
           disk={service.disk_mb}
           diskUsed={service.disk_used}

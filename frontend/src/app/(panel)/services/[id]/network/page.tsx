@@ -6,7 +6,7 @@ import { NoAccess } from "@/components/no-access"
 import { AccessFields } from "@/components/access-fields"
 import { ActionForm } from "@/components/action-form"
 import { Copyable } from "@/components/copyable"
-import type { Allocation, Template } from "@/lib/api"
+import type { Allocation } from "@/lib/api"
 import { getService, may, type ServiceProps } from "@/lib/service"
 import { authedApi, serverName } from "@/lib/session"
 
@@ -25,13 +25,9 @@ async function Network({ params }: ServiceProps) {
   if (!result.ok) return null
   const service = result.data
   if (!may(service, "admin")) return <NoAccess />
-  const templates = await authedApi<Template[]>("/templates")
-  const template = templates.ok
-    ? templates.data.find(({ id }) => id === service.template)
-    : undefined
   const allocations = await authedApi<Allocation[]>("/allocations")
   const { id } = service
-  const isGame = template?.kind === "game"
+  const isGame = service.kind === "game"
   const isBehindProxy = service.settings.ONLINE_MODE === "FALSE"
 
   return (
@@ -53,6 +49,13 @@ async function Network({ params }: ServiceProps) {
             <Copyable
               label={isGame ? "Server address" : "Public address"}
               value={`${service.node_host ?? (await serverName())}:${service.public_port}`}
+              secret={false}
+            />
+          )}
+          {service.extra_ports.length > 0 && (
+            <Copyable
+              label="Extra ports"
+              value={service.extra_ports.join(", ")}
               secret={false}
             />
           )}
@@ -78,6 +81,7 @@ async function Network({ params }: ServiceProps) {
               isGame={isGame}
               domain={service.domain}
               publicPort={service.public_port}
+              extraPorts={service.egg ? service.extra_ports : undefined}
               node={service.node_id}
               allocations={allocations.ok ? allocations.data : []}
             />

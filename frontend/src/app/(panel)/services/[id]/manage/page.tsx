@@ -13,7 +13,7 @@ import { AccessFields } from "@/components/access-fields"
 import { ActionButton } from "@/components/action-button"
 import { ActionForm } from "@/components/action-form"
 import { RemoveButton } from "@/components/remove-button"
-import type { Allocation, Node, Template } from "@/lib/api"
+import type { Allocation, Node } from "@/lib/api"
 import { getService, may, type ServiceProps } from "@/lib/service"
 import { authedApi } from "@/lib/session"
 
@@ -32,16 +32,12 @@ async function ManageService({ params }: ServiceProps) {
   if (!result.ok) return null
   const service = result.data
   if (!may(service, "admin")) return <NoAccess />
-  const templates = await authedApi<Template[]>("/templates")
-  const template = templates.ok
-    ? templates.data.find(({ id }) => id === service.template)
-    : undefined
   const [allocations, nodes] = await Promise.all([
     authedApi<Allocation[]>("/allocations"),
     authedApi<Node[]>("/nodes"),
   ])
   const { id, name, status } = service
-  const isGame = template?.kind === "game"
+  const isGame = service.kind === "game"
   const isBehindProxy = service.settings.ONLINE_MODE === "FALSE"
   const otherNodes = nodes.ok
     ? nodes.data.filter(({ id }) => id !== service.node_id)
@@ -113,6 +109,8 @@ async function ManageService({ params }: ServiceProps) {
             different nodes can&apos;t reach each other by name.
             {service.domain &&
               " Point the domain to the new server afterwards."}
+            {service.extra_ports.length > 0 &&
+              " Choose new extra ports under Network afterwards."}
           </p>
           {service.move_error && (
             <p

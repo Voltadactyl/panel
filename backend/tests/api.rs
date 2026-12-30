@@ -2735,3 +2735,206 @@ async fn forgotten_passwords_can_be_replaced(db: PgPool) {
     let (status, _) = admin.post("/api/password/reset", new).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+/// A small game that works like the ones from eggs: it only stops properly when told to.
+const GAME: &str = r#"#!/bin/ash
+cat > /mnt/server/game.sh <<'END'
+echo "Port $1 for $2 as $(id -u)"
+trap '' INT TERM
+while read -r line; do
+  echo "Got $line"
+  if [ "$line" = bye ]; then echo saved >> saved; exit; fi
+done
+END
+echo "Installing $NAME"
+echo '{"port": 1, "keep": true}' > /mnt/server/config.json
+exit 3
+"#;
+
+fn game_egg() -> Value {
+    json!({
+        "name": "Small game",
+        "docker_images": { "One": "voltadactyl-test-egg:1", "Two": "voltadactyl-test-egg:2" },
+        "features": ["eula"],
+        "startup": "sh game.sh {{SERVER_PORT}} \"{{NAME}}\"",
+        "config": {
+            "files": json!({
+                "config.json": { "parser": "json", "find": { "port": "{{server.build.default.port}}" } },
+                "server.properties": { "parser": "properties", "find": {
+                    "server-port": "{{server.build.default.port}}",
+                    "max-players": "{{server.build.env.PLAYERS}}",
+                    "pvp": "true",
+                } },
+            }).to_string(),
+            "stop": "bye",
+        },
+        "scripts": { "installation": {
+            "script": GAME.replace('\n', "\r\n"),
+            "container": "valkey/valkey:9-alpine",
+            "entrypoint": "ash",
+        } },
+        "variables": [
+            { "name": "Name", "env_variable": "NAME", "default_value": "", "rules": "required|string|max:20" },
+            { "name": "Players", "env_variable": "PLAYERS", "default_value": "8", "rules": "required|integer|max:50" },
+        ],
+    })
+}
+
+#[sqlx::test]
+async fn games_from_eggs_can_be_run(db: PgPool) {
+    // Runs its command like the images for eggs do.
+    shell(
+        "printf '%s\\n' 'FROM valkey/valkey:9-alpine' 'WORKDIR /home/container' \
+         'ENTRYPOINT [\"sh\", \"-c\", \"eval \\\"$(echo \\\"$STARTUP\\\" | sed -e s/{{/\\\\${/g -e s/}}/}/g)\\\"\"]' \
+         | docker build -q -t voltadactyl-test-egg:1 -t voltadactyl-test-egg:2 -",
+    );
+    let admin = Client::admin(db.clone()).await;
+    let ports = json!({ "ports": "24571-24574" });
+    let node: i64 = sqlx::query_scalar("SELECT id FROM nodes")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    admin
+        .post(&format!("/api/nodes/{node}/allocations"), ports)
+        .await;
+
+    let import = json!({ "egg": game_egg().to_string() });
+    let (status, egg) = admin.post("/api/eggs", import.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{egg}");
+    assert_eq!(
+        admin.post("/api/eggs", import).await.0,
+        StatusCode::CONFLICT
+    );
+    let wrong = json!({ "egg": "{}" });
+    assert_eq!(
+        admin.post("/api/eggs", wrong).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let template = format!("egg-{}", egg["id"]);
+    let (_, templates) = admin.get("/api/templates").await;
+    let found = templates.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(found["id"], template);
+    assert_eq!(found["settings"][1]["name"], "NAME");
+
+    let new = json!({
+        "name": "small", "template": template, "public_port": 24571, "extra_ports": "24572",
+        "memory_mb": 128, "accept_eula": true, "settings": { "NAME": "It's $HOME" },
+    });
+    for (field, wrong) in [
+        ("accept_eula", json!(false)),
+        ("memory_mb", Value::Null),
+        ("public_port", Value::Null),
+        ("settings", json!({})),
+        ("extra_ports", json!("24571")),
+        ("extra_ports", json!("24579")),
+    ] {
+        let mut new = new.clone();
+        new[field] = wrong;
+        let (status, _) = admin.post("/api/services", new).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}");
+    }
+    let (status, created) = admin.post("/api/services", new).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let uri = format!("/api/services/{}", created["id"]);
+    // It keeps working without the egg.
+    let egg = format!("/api/eggs/{}", egg["id"]);
+    assert_eq!(admin.delete(&egg).await, StatusCode::NO_CONTENT);
+
+    let details = wait_for(&admin, &uri, "running").await;
+    let log = details["install_log"].as_str().unwrap();
+    assert!(
+        log.contains("Installing It's $HOME") && log.contains("code 3"),
+        "{log}"
+    );
+    assert_eq!(details["kind"], "game");
+    let logs = format!("{uri}/logs");
+    let says = async |text: &str| {
+        for _ in 0..50 {
+            let (_, logs) = admin.get(&logs).await;
+            if logs["text"].as_str().unwrap().contains(text) {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("it never said {text}: {:?}", admin.get(&logs).await);
+    };
+    says("Port 24571 for It's $HOME as 1000").await;
+    let command = json!({ "command": "hello there" });
+    let (status, _) = admin.post(&format!("{uri}/command"), command).await;
+    assert_eq!(status, StatusCode::OK);
+    says("Got hello there").await;
+
+    let container: String = sqlx::query_scalar("SELECT container FROM services")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let ports = shell(&format!(
+        "docker port {container} | grep -v :: | sort | cut -d' ' -f1"
+    ));
+    assert_eq!(ports, "24571/tcp\n24571/udp\n24572/tcp\n24572/udp");
+    let read = |file: &str| shell(&format!("docker exec {container} cat {file}"));
+    let config: Value = serde_json::from_str(&read("config.json")).unwrap();
+    assert_eq!(config, json!({ "port": 24571, "keep": true }));
+    assert_eq!(read("eula.txt"), "eula=true");
+    // Only what the egg doesn't set itself.
+    let (_, properties) = admin.get(&format!("{uri}/properties")).await;
+    assert_eq!(properties, json!([]));
+
+    // Other services can't take its extra port, and it can't be removed.
+    let other = json!({ "name": "other", "template": "valkey", "public_port": 24572 });
+    assert_eq!(
+        admin.post("/api/services", other).await.0,
+        StatusCode::CONFLICT
+    );
+    let port = format!("/api/nodes/{node}/allocations/24572");
+    assert_eq!(admin.delete(&port).await, StatusCode::CONFLICT);
+
+    // Changing something stops it with its command, and prepares the files again.
+    let access = json!({ "public_port": 24573, "extra_ports": "" });
+    let (status, body) = admin.put(&format!("{uri}/access"), access).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    says("Port 24573 for").await;
+    assert_eq!(read("saved"), "saved");
+    assert!(read("server.properties").contains("server-port=24573"));
+    let settings = json!({ "memory_mb": 128, "settings": {
+        "NAME": "New", "docker_image": "voltadactyl-test-egg:2",
+    } });
+    let (status, body) = admin.put(&format!("{uri}/settings"), settings).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    says("Port 24573 for New").await;
+    let (_, details) = admin.get(&uri).await;
+    assert_eq!(details["image"], "voltadactyl-test-egg:2");
+    assert_eq!(details["settings"]["PLAYERS"], "8");
+
+    // A port that's taken brings back the old settings.
+    let listener = std::net::TcpListener::bind("0.0.0.0:24574").unwrap();
+    let access = json!({ "public_port": 24574 });
+    let (status, _) = admin.put(&format!("{uri}/access"), access).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    drop(listener);
+    assert!(read("server.properties").contains("server-port=24573"));
+    assert_eq!(admin.get(&uri).await.1["public_port"], 24573);
+
+    let saved = |times: usize| assert_eq!(read("saved").lines().count(), times);
+    saved(3);
+    assert_eq!(
+        admin.post(&format!("{uri}/restart"), json!({})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    saved(4);
+    assert_eq!(
+        admin.post(&format!("{uri}/stop"), json!({})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(admin.get(&uri).await.1["status"], "stopped");
+    assert_eq!(
+        admin.post(&format!("{uri}/reinstall"), json!({})).await.0,
+        StatusCode::ACCEPTED
+    );
+    wait_for(&admin, &uri, "running").await;
+    says("Port 24573 for New").await;
+    let left = shell(&format!("docker exec {container} ls"));
+    assert_eq!(left, "config.json\neula.txt\ngame.sh\nserver.properties");
+    remove(&admin, &uri).await;
+}

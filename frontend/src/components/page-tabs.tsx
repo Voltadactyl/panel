@@ -78,6 +78,7 @@ const ADMIN_TABS: Tab[] = [
   { path: "", label: "General", icon: SecurityCheckIcon },
   { path: "/nodes", label: "Nodes", icon: CloudServerIcon },
   { path: "/storage", label: "Storage", icon: HardDriveIcon },
+  { path: "/eggs", label: "Eggs", icon: GameController03Icon },
   { path: "/activity", label: "Activity", icon: Activity01Icon },
 ]
 

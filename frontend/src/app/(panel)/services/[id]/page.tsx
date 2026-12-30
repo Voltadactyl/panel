@@ -28,9 +28,26 @@ async function ServiceConsole({ params }: ServiceProps) {
   const service = result.data
   if (!may(service, "console")) return <NoAccess />
   const { id, name, status } = service
+  // It only helps until the game has run.
+  const hasFailed = ["failed", "crashing", "stopped"].includes(status)
+  const isInstalling = ["installing", "reinstalling"].includes(status)
 
   return (
     <>
+      {service.install_log !== null && (isInstalling || hasFailed) && (
+        <details
+          // Starts over when the install begins or ends, so that it opens and closes by itself.
+          key={String(isInstalling)}
+          open={isInstalling || status === "failed"}
+        >
+          <summary className="cursor-pointer font-medium">Install log</summary>
+          <Logs
+            text={service.install_log || "Getting ready…"}
+            label="Install log"
+          />
+        </details>
+      )}
+
       <section>
         <h2 className="mb-4 text-xl font-bold">Console</h2>
         <Console

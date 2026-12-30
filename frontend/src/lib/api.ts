@@ -1,5 +1,6 @@
 export type ServiceStatus =
   | "building"
+  | "installing"
   | "running"
   | "starting"
   | "stopping"
@@ -68,6 +69,14 @@ export type ServiceDetails = Service & {
   has_properties: boolean
   /** Whether the panel can show its players. */
   has_players: boolean
+  /** The name of the egg it's from. */
+  egg: string | null
+  /** What an admin can choose for a game from an egg. */
+  egg_settings: Game["settings"] | null
+  /** Public ports besides the main one, for games from eggs. */
+  extra_ports: number[]
+  /** What the egg's install script printed, until the panel restarts. */
+  install_log: string | null
   connection: { label: string; value: string; secret: boolean }[]
 }
 
@@ -102,10 +111,26 @@ export type Game = {
     name: string
     label: string
     kind:
-      "text" | "number" | "names" | { choice: [value: string, label: string][] }
+      | "text"
+      | "number"
+      | "names"
+      | "line"
+      | { choice: [value: string, label: string][] }
     default: string
     hint: string | null
+    /** Only for eggs, where some can stay empty. */
+    optional?: boolean
   }[]
+}
+
+/** A game server that was imported from Pterodactyl or Pelican. */
+export type Egg = {
+  id: number
+  name: string
+  author: string
+  description: string
+  /** The files that the panel can't change for it. */
+  unsupported: string[]
 }
 
 export type Node = {

@@ -261,18 +261,26 @@ fn is_managed(template: &str, name: &str) -> bool {
     everywhere || set
 }
 
+/// Servers from eggs, by their edition of the game.
+const EGG: &str = "egg-java";
+const EGG_BEDROCK: &str = "egg-bedrock";
+
 /// Where a template keeps the file.
 pub fn path(template: &str) -> Option<&'static str> {
-    matches!(template, "minecraft" | "minecraft-bedrock").then_some("/data/server.properties")
+    match template {
+        "minecraft" | "minecraft-bedrock" => Some("/data/server.properties"),
+        EGG | EGG_BEDROCK => Some("/home/container/server.properties"),
+        _ => None,
+    }
 }
 
 /// Only the Java edition has special characters in the file.
 fn has_escapes(template: &str) -> bool {
-    template != "minecraft-bedrock"
+    !matches!(template, "minecraft-bedrock" | EGG_BEDROCK)
 }
 
 /// The name and value of a line, as written in the file.
-fn split(line: &str) -> Option<(&str, &str)> {
+pub fn split(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_start();
     if line.starts_with(['#', '!']) {
         return None;
@@ -281,7 +289,7 @@ fn split(line: &str) -> Option<(&str, &str)> {
     Some((name.trim_end(), value.trim_start()))
 }
 
-fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     let mut units: Vec<u16> = Vec::new();
     let mut rest = text.chars();
     while let Some(character) = rest.next() {
@@ -306,7 +314,7 @@ fn unescape(text: &str) -> String {
 }
 
 /// Older versions can't read other letters in the file, but every version reads their numbers.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut escaped = String::new();
     for (i, character) in text.chars().enumerate() {
         match character {
@@ -447,7 +455,11 @@ async fn open(
     state: &AppState,
     id: i64,
 ) -> Result<(Files, String, &'static str, String), ApiError> {
-    let (template, _) = services::software(state, id).await?;
+    let template = match services::egg(state, id).await? {
+        Some(egg) if egg.has_properties() && egg.is_java() => EGG.into(),
+        Some(egg) if egg.has_properties() => EGG_BEDROCK.into(),
+        _ => services::software(state, id).await?.0,
+    };
     let path = path(&template).ok_or(ApiError::Conflict("Only Minecraft servers have these."))?;
     let files = Files::open(state, id).await?;
     let text = files.start_of(path, MOST_BYTES + 1).await;
@@ -477,7 +489,12 @@ pub async fn show(
     Path(id): Path<i64>,
 ) -> Result<Json<Vec<Property>>, ApiError> {
     let (_, template, _, text) = open(&state, id).await?;
-    Ok(Json(read(&template, &text)))
+    let mut found = read(&template, &text);
+    // It would only last until the next start.
+    if let Some(egg) = services::egg(&state, id).await? {
+        found.retain(|property| !egg.sets_property(&property.name));
+    }
+    Ok(Json(found))
 }
 
 /// Saves the values that are given. The server only reads them when it starts.

@@ -334,6 +334,7 @@ fn tools() -> Vec<Tool> {
             ("template", "string", "An id from list_templates, or custom for a Docker image"),
             ("node_id?", "integer", "An id from list_nodes. The panel's own server if left out."),
             ("public_port?", "integer", "A free port from list_ports. Game servers need one."),
+            ("extra_ports?", "string", "More free ports for a game from an egg, such as 27016, 28016"),
             ("memory_mb?", "integer", "The memory limit in MB"),
             ("settings?", "object", "What to choose for a game, as names with text as values"),
             ("accept_eula?", "boolean", "Only true if the user said they accept the game's license"),

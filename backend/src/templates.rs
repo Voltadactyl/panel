@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use axum::Json;
+use axum::{Json, extract::State};
 use serde::Serialize;
 
-use crate::{auth::random_hex, error::ApiError};
+use crate::{AppState, auth::random_hex, eggs, error::ApiError};
 
 #[derive(Serialize)]
 pub struct Template {
@@ -398,8 +398,19 @@ pub struct Detail {
     secret: bool,
 }
 
-pub async fn list() -> Json<&'static [Template]> {
-    Json(TEMPLATES)
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Listed {
+    Fixed(&'static Template),
+    Egg(eggs::Template),
+}
+
+/// Everything to choose from, with the imported eggs last.
+pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Listed>>, ApiError> {
+    let eggs = eggs::templates(&state).await?.into_iter().map(Listed::Egg);
+    Ok(Json(
+        TEMPLATES.iter().map(Listed::Fixed).chain(eggs).collect(),
+    ))
 }
 
 pub fn find(id: &str) -> Option<&'static Template> {
@@ -601,6 +612,9 @@ pub fn connection(template: &str, host: &str, port: i32, env: &Env) -> Vec<Detai
     let get = |key: &str| env.get(key).map_or("", String::as_str);
 
     let mut details = vec![plain("Host", host), plain("Port", &port.to_string())];
+    if template == eggs::TEMPLATE {
+        return Vec::new();
+    }
     if find(template).is_some_and(|template| template.game.is_some()) {
         details.retain(|_| is_behind_proxy(env));
         return details;

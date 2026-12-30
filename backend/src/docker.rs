@@ -22,15 +22,16 @@ use bollard::{
         ContainerArchiveInfoOptionsBuilder, CreateContainerOptionsBuilder,
         CreateImageOptionsBuilder, DownloadFromContainerOptionsBuilder, ExportImageOptions,
         ImportImageOptions, InspectContainerOptions, InspectImageOptions, InspectNetworkOptions,
-        ListContainersOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
-        RemoveImageOptions, RemoveVolumeOptionsBuilder, RenameContainerOptionsBuilder,
-        StartContainerOptions, StopContainerOptions, UploadToContainerOptionsBuilder,
+        KillContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
+        RemoveContainerOptionsBuilder, RemoveImageOptions, RemoveVolumeOptionsBuilder,
+        RenameContainerOptionsBuilder, StartContainerOptions, StopContainerOptions,
+        UploadToContainerOptionsBuilder,
     },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, Join, join},
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, Join, join},
     sync::{
         Mutex,
         mpsc::{Sender, channel},
@@ -39,6 +40,8 @@ use tokio::{
 };
 
 use tokio_util::io::StreamReader;
+
+use crate::eggs::Install;
 
 /// Services share this network, so they can reach each other by name.
 const NETWORK: &str = "voltadactyl";
@@ -49,6 +52,17 @@ const LABEL: &str = "voltadactyl.service";
 
 /// Marks a container that replaced a stopped one and hasn't run yet.
 const STOPPED_LABEL: &str = "voltadactyl.stopped";
+
+/// Says how to stop a container, if a signal from Docker isn't enough.
+const STOP_LABEL: &str = "voltadactyl.stop";
+
+/// How a game wants to be stopped.
+#[derive(Clone)]
+pub enum Stop {
+    /// A command for its console.
+    Command(String),
+    Signal(String),
+}
 
 /// Everything needed to create a service's container.
 pub struct Spec {
@@ -61,12 +75,17 @@ pub struct Spec {
     /// The ports in the container that get the public port, such as 80/tcp.
     pub open: Vec<String>,
     pub public_port: Option<i32>,
+    /// The ports that are the same in the container and outside, for TCP and UDP.
+    pub same_ports: Vec<i32>,
     pub domain: Option<String>,
     pub env: Vec<String>,
     pub entrypoint: Option<Vec<String>>,
     pub command: Option<Vec<String>>,
     /// Game servers read commands from a terminal and take a while to save.
     pub is_game: bool,
+    /// Who to run as, instead of what the image says. It also owns the data.
+    pub user: Option<&'static str>,
+    pub stop: Option<Stop>,
     pub data: Option<&'static str>,
     pub limits: Limits,
     pub is_suspended: bool,
@@ -129,6 +148,13 @@ pub async fn has_proxy(docker: &Docker) -> Result<bool, Error> {
 /// Starts the service, creating its container first if there isn't one.
 pub async fn start(docker: &Docker, spec: Spec) -> Result<(), Error> {
     let container = spec.container.clone();
+    prepare(docker, spec).await?;
+    start_again(docker, &container).await
+}
+
+/// Creates the service's container if there isn't one, without starting it.
+pub async fn prepare(docker: &Docker, spec: Spec) -> Result<(), Error> {
+    let container = spec.container.clone();
     if inspect(docker, &container).await?.is_none() {
         let image = with_tag(&spec.image);
         if !spec.is_built {
@@ -140,17 +166,63 @@ pub async fn start(docker: &Docker, spec: Spec) -> Result<(), Error> {
         let volumes = volumes.into_iter().map(|volume| (volume, false));
         create(docker, spec, image, volumes.collect(), false).await?;
     }
-    docker
-        .start_container(&container, None::<StartContainerOptions>)
-        .await?;
     Ok(())
 }
 
 /// Stops a container, if it exists and runs.
 pub async fn stop(docker: &Docker, container: &str) -> Result<(), Error> {
-    let options = None::<StopContainerOptions>;
-    let stopped = docker.stop_container(container, options).await;
+    let options = None::<InspectContainerOptions>;
+    let found = match docker.inspect_container(container, options).await {
+        Ok(found) => found,
+        Err(error) if is_status(&error, 404) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let is_running = found.state.and_then(|state| state.running) == Some(true);
+    let labels = found.config.and_then(|config| config.labels);
+    let how = labels.and_then(|mut labels| labels.remove(STOP_LABEL));
+    let signal = match how {
+        Some(how) if how.starts_with('^') => Some(how[1..].to_owned()),
+        Some(command) if is_running => match ask_to_stop(docker, container, &command).await {
+            Ok(()) => Some(QUIET_SIGNAL.into()),
+            Err(error) => {
+                tracing::warn!(%error, container, "couldn't ask a game to stop");
+                None
+            }
+        },
+        _ => None,
+    };
+    let options = StopContainerOptions { signal, t: None };
+    let stopped = docker.stop_container(container, Some(options)).await;
     allow(allow(stopped.map(drop), 304), 404)
+}
+
+/// Does nothing by itself, so that a game gets the time to follow its command.
+const QUIET_SIGNAL: &str = "SIGCONT";
+
+async fn ask_to_stop(docker: &Docker, container: &str, command: &str) -> Result<(), Error> {
+    // After any signal, Docker doesn't start it again once it exits.
+    let options = KillContainerOptionsBuilder::new()
+        .signal(QUIET_SIGNAL)
+        .build();
+    docker.kill_container(container, Some(options)).await?;
+    type_in(docker, container, command).await
+}
+
+/// Types a line into the terminal of a container's own program.
+pub async fn type_in(docker: &Docker, container: &str, text: &str) -> Result<(), Error> {
+    let options = AttachContainerOptionsBuilder::new()
+        .stdin(true)
+        .stream(true)
+        .build();
+    let mut attached = docker.attach_container(container, Some(options)).await?;
+    attached
+        .input
+        .write_all(format!("{text}\n").as_bytes())
+        .await?;
+    attached.input.flush().await?;
+    // Closing it right away can lose what was just sent.
+    sleep(Duration::from_millis(200)).await;
+    Ok(())
 }
 
 /// Whether a container runs right now.
@@ -536,6 +608,8 @@ struct Job<'a> {
     env: Vec<String>,
     mounts: Vec<Mount>,
     has_network: bool,
+    /// Whether it does more than copying files.
+    is_heavy: bool,
 }
 
 fn volume(name: &str, target: String, read_only: bool) -> Mount {
@@ -577,10 +651,10 @@ async fn create_job(docker: &Docker, job: Job<'_>) -> Result<(), Error> {
             cap_drop: Some(vec!["ALL".into()]),
             cap_add: Some(HELPER_CAPABILITIES.map(String::from).into()),
             security_opt: Some(vec!["no-new-privileges".into()]),
-            memory: Some(512 * 1024 * 1024),
+            memory: Some(if job.is_heavy { 2048 } else { 512 } * 1024 * 1024),
             // Other services go first when it's busy.
             cpu_shares: Some(256),
-            pids_limit: Some(200),
+            pids_limit: Some(if job.is_heavy { 1000 } else { 200 }),
             ..Default::default()
         }),
         ..Default::default()
@@ -592,9 +666,32 @@ async fn create_job(docker: &Docker, job: Job<'_>) -> Result<(), Error> {
 
 /// Runs a job until it's done and returns what it printed. Fails with the last line of that.
 async fn run_job(docker: &Docker, job: Job<'_>) -> Result<String, String> {
+    let (code, text) = finish_job(docker, job, None).await?;
+    if code == Some(0) {
+        return Ok(text);
+    }
+    let last = text.lines().rfind(|line| !line.trim().is_empty());
+    let last = last.unwrap_or("It stopped without saying why.");
+    Err(last.chars().take(1000).collect())
+}
+
+/// Runs a job until it's done, after putting a file at a path in it. Returns its exit code and
+/// what it printed.
+async fn finish_job(
+    docker: &Docker,
+    job: Job<'_>,
+    file: Option<(&str, &str)>,
+) -> Result<(Option<i64>, String), String> {
     let name = job.name.to_owned();
     let work = async {
         create_job(docker, job).await?;
+        if let Some((path, text)) = file {
+            let options = UploadToContainerOptionsBuilder::new().path("/").build();
+            let file = stream::iter([Ok(Bytes::from(tar(path, text.as_bytes())))]);
+            docker
+                .upload_to_container(&name, Some(options), body_try_stream(file))
+                .await?;
+        }
         docker
             .start_container(&name, None::<StartContainerOptions>)
             .await?;
@@ -615,19 +712,67 @@ async fn run_job(docker: &Docker, job: Job<'_>) -> Result<String, String> {
                 Err(_) => failures += 1,
             }
         };
-        Ok((code == Some(0), logs(docker, &name).await?))
+        Ok((code, logs(docker, &name).await?))
     };
     let result = work.await.map_err(|error| explain(&error));
     if let Err(error) = remove_container(docker, &name).await {
         tracing::warn!(%error, name, "couldn't clean up a job");
     }
-    let (worked, text) = result?;
-    if worked {
-        return Ok(text);
-    }
-    let last = text.lines().rfind(|line| !line.trim().is_empty());
-    let last = last.unwrap_or("It stopped without saying why.");
-    Err(last.chars().take(1000).collect())
+    result
+}
+
+fn install_job(container: &str) -> String {
+    format!("{container}-install")
+}
+
+/// Runs the script of an egg that downloads a game to a service's volume. Returns its exit code
+/// and what it printed.
+pub async fn install(
+    docker: &Docker,
+    container: &str,
+    install: &Install,
+    env: Vec<String>,
+) -> Result<(Option<i64>, String), String> {
+    const SCRIPT: &str = "mnt/install/install.sh";
+    let job = Job {
+        name: &install_job(container),
+        image: &with_tag(&install.image),
+        entrypoint: install
+            .entrypoint
+            .split_whitespace()
+            .map(Into::into)
+            .collect(),
+        command: vec![format!("/{SCRIPT}")],
+        env,
+        mounts: vec![volume(container, "/mnt/server".into(), false)],
+        has_network: true,
+        is_heavy: true,
+    };
+    finish_job(docker, job, Some((SCRIPT, &install.script))).await
+}
+
+/// What an install has printed until now.
+pub async fn install_log(docker: &Docker, container: &str) -> Result<String, Error> {
+    logs(docker, &install_job(container)).await
+}
+
+pub async fn stop_install(docker: &Docker, container: &str) -> Result<(), Error> {
+    remove_container(docker, &install_job(container)).await
+}
+
+/// Gives all files in a service's volume to a user, and makes the volume if it isn't there.
+pub async fn give_files(docker: &Docker, container: &str, user: &str) -> Result<(), String> {
+    let job = Job {
+        name: &install_job(container),
+        image: HELPER_IMAGE,
+        entrypoint: vec!["chown".into(), "-R".into(), "-h".into()],
+        command: vec![user.into(), "/data".into()],
+        env: Vec::new(),
+        mounts: vec![volume(container, "/data".into(), false)],
+        has_network: false,
+        is_heavy: false,
+    };
+    run_job(docker, job).await.map(drop)
 }
 
 fn backup_job(container: &str) -> String {
@@ -667,6 +812,7 @@ async fn with_data(
             .chain([volume(BACKUPS, "/backups".into(), false)])
             .collect(),
         has_network: false,
+        is_heavy: false,
     };
     run_job(docker, job).await
 }
@@ -706,6 +852,7 @@ pub async fn remove_backup(docker: &Docker, file: &str) -> Result<(), String> {
         env: Vec::new(),
         mounts: vec![volume(BACKUPS, "/backups".into(), false)],
         has_network: false,
+        is_heavy: false,
     };
     run_job(docker, job).await.map(drop)
 }
@@ -759,6 +906,7 @@ fn rclone<'a>(name: &'a str, command: &[&str], env: Vec<String>, with_backups: b
         env,
         mounts: backups.into_iter().collect(),
         has_network: true,
+        is_heavy: false,
     }
 }
 
@@ -814,6 +962,7 @@ pub async fn read_backup(
             env: Vec::new(),
             mounts: vec![volume(BACKUPS, "/backups".into(), true)],
             has_network: false,
+            is_heavy: false,
         },
     };
     let start = async {
@@ -1056,13 +1205,37 @@ async fn create(
     if let Some(domain) = &spec.domain {
         labels.extend(proxy_labels(&spec.container, domain, spec.port));
     }
+    match &spec.stop {
+        Some(Stop::Command(command)) => labels.insert(STOP_LABEL.into(), command.clone()),
+        Some(Stop::Signal(signal)) => labels.insert(STOP_LABEL.into(), format!("^{signal}")),
+        None => None,
+    };
+    let public = spec.public_port.into_iter();
+    let ports = public.flat_map(|public| spec.open.iter().map(move |port| (port.clone(), public)));
+    let same = spec
+        .same_ports
+        .iter()
+        .flat_map(|&port| ["tcp", "udp"].map(|protocol| (format!("{port}/{protocol}"), port)));
+    let ports: HashMap<_, _> = ports
+        .chain(same)
+        .map(|(port, public)| {
+            let binding = PortBinding {
+                host_ip: None,
+                host_port: Some(public.to_string()),
+            };
+            (port, Some(vec![binding]))
+        })
+        .collect();
+    let exposed = spec.open.iter().chain(ports.keys()).cloned();
+    let exposed: HashSet<String> = exposed.collect();
     let memory = spec.limits.memory_mb.map(|mb| i64::from(mb) * 1024 * 1024);
     let body = ContainerCreateBody {
         image: Some(image),
         env: Some(spec.env),
         cmd: spec.command,
         entrypoint: spec.entrypoint,
-        exposed_ports: Some(spec.open.clone()),
+        exposed_ports: Some(exposed.into_iter().collect()),
+        user: spec.user.map(Into::into),
         tty: Some(spec.is_game),
         open_stdin: Some(spec.is_game),
         stop_timeout: spec.is_game.then_some(60),
@@ -1073,16 +1246,7 @@ async fn create(
                 name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
                 maximum_retry_count: None,
             }),
-            port_bindings: spec.public_port.map(|public| {
-                let binding = PortBinding {
-                    host_ip: None,
-                    host_port: Some(public.to_string()),
-                };
-                spec.open
-                    .into_iter()
-                    .map(|port| (port, Some(vec![binding.clone()])))
-                    .collect()
-            }),
+            port_bindings: Some(ports),
             mounts: Some(
                 volumes
                     .into_iter()
@@ -1090,9 +1254,11 @@ async fn create(
                         typ: Some(MountType::VOLUME),
                         source: Some(name),
                         target: Some(target),
-                        volume_options: is_empty.then(|| MountVolumeOptions {
-                            no_copy: Some(true),
-                            ..Default::default()
+                        volume_options: (is_empty || spec.user.is_some()).then(|| {
+                            MountVolumeOptions {
+                                no_copy: Some(true),
+                                ..Default::default()
+                            }
                         }),
                         ..Default::default()
                     })
@@ -1197,7 +1363,7 @@ fn with_tag(image: &str) -> String {
 }
 
 /// Downloads the newest version of an image, or settles for the one already here.
-async fn pull(docker: &Docker, image: &str) -> Result<(), Error> {
+pub async fn pull(docker: &Docker, image: &str) -> Result<(), Error> {
     let options = CreateImageOptionsBuilder::new().from_image(image).build();
     let pulled = docker
         .create_image(Some(options), None, None)
@@ -1274,6 +1440,7 @@ pub async fn remove(docker: &Docker, container: &str) -> Result<(), Error> {
     let found = inspect(docker, container).await?;
     // It also uses the volumes.
     remove_container(docker, &helper(container)).await?;
+    stop_install(docker, container).await?;
     remove_container(docker, container).await?;
     remove_container(docker, &previous(container)).await?;
     let used = found.as_ref().map(volumes).unwrap_or_default();

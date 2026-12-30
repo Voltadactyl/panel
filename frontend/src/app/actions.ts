@@ -76,14 +76,17 @@ const BAD_PORT = "Enter a port from 1 to 65535."
 /** Reads how a service should be reached from outside. */
 async function readAccess(
   values: Record<string, string>
-): Promise<{ error: string } | { public_port: number | null; domain: string }> {
+): Promise<
+  | { error: string }
+  | { public_port: number | null; domain: string; extra_ports?: string }
+> {
   const public_port = values.public_port ? readPort(values.public_port) : null
   if (values.public_port && !public_port) return { error: BAD_PORT }
   const domain = values.domain ?? ""
   if (domain.toLowerCase() === (await serverName())) {
     return { error: "This panel already uses that domain. Pick another one." }
   }
-  return { public_port, domain }
+  return { public_port, domain, extra_ports: values.extra_ports }
 }
 
 /** Reads the settings of a game, which have their own prefix in forms. */
@@ -664,6 +667,20 @@ export async function chooseBucket(
   const body = { bucket_id: values.bucket_id ? Number(values.bucket_id) : null }
   const path = `/nodes/${Number(node)}/bucket`
   return finish(await authedApi(path, { method: "PUT", body }), values)
+}
+
+export async function importEgg(form: FormData): Promise<FormState> {
+  const file = form.get("file")
+  const url = String(form.get("url") ?? "").trim()
+  const egg = file instanceof File ? await file.text() : ""
+  return finish(
+    await authedApi("/eggs", { method: "POST", body: { url, egg } }),
+    { url }
+  )
+}
+
+export async function removeEgg(id: number): Promise<FormState> {
+  return finish(await authedApi(`/eggs/${Number(id)}`, { method: "DELETE" }))
 }
 
 export async function saveBrandName(form: FormData): Promise<FormState> {

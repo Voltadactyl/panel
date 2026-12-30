@@ -11,6 +11,7 @@ mod captcha;
 mod databases;
 mod disk;
 mod docker;
+mod eggs;
 mod error;
 mod files;
 mod github;
@@ -233,6 +234,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/allocations", get(allocations::list))
         .route("/api/activity", get(activity::list))
         .route("/api/templates", get(templates::list))
+        .route("/api/eggs", get(eggs::list).post(eggs::create))
+        .route("/api/eggs/{id}", delete(eggs::remove))
         .route("/api/services", post(services::create))
         .route("/api/services/{id}", delete(services::remove))
         .route("/api/services/{id}/access", put(services::set_access))

@@ -56,6 +56,7 @@ voltadactyl reset-password USERNAME
 Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Uptime Kuma, n8n or any Docker image. Open a service to use its console, see its connection details, or stop it.
 
 - **Game servers:** Minecraft, Terraria and Factorio need a public port, which you add on the node's page first.
+- **Eggs:** import games from Pterodactyl or Pelican under **Admin**, **Eggs**, with a link or a file. They then show up next to the other game servers. An egg runs its own script and Docker image, so only import ones you trust. The panel can't change XML config files for you yet.
 - **Minecraft networks:** add Velocity, BungeeCord or Waterfall and enter the names of the servers behind it. On those servers, choose to let players join through a proxy. They then trust the proxy and have no public port.
 - **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token.
 - **Console:** shows a service's output live, and can switch to a shell inside its container. Game servers also have a box to send commands.
