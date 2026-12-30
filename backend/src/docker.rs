@@ -430,17 +430,21 @@ pub async fn transfer(
 }
 
 /// The image of the helpers. Its number changes along with the Dockerfile.
-const HELPER_IMAGE: &str = "voltadactyl-files:1";
+const HELPER_IMAGE: &str = "voltadactyl-files:2";
 const HELPER_DOCKERFILE: &str = include_str!("files.Dockerfile");
 
 /// Stops by itself after ten minutes without anyone using it.
 const HELPER_SCRIPT: &str = "idle=0; while [ $idle -lt 10 ]; do sleep 60; \
-     if grep -qs sftp-server /proc/[0-9]*/comm; then idle=0; else idle=$((idle + 1)); fi; done";
+     if grep -qsE '^(sftp-server|zip|unzip|tar)$' /proc/[0-9]*/comm; then idle=0; else idle=$((idle + 1)); fi; done";
 
 /// Runs as the owner of the folder, who needs a name for the SFTP server to start.
 const SFTP_SCRIPT: &str = "set -- \"$1\" $(stat -c '%u %g' \"$1\"); \
      getent passwd \"$2\" > /dev/null || echo \"files:x:$2:$3::/:/bin/sh\" >> /etc/passwd; \
      exec setpriv --reuid \"$2\" --regid \"$3\" --clear-groups /usr/lib/openssh/sftp-server -d \"$1\"";
+
+/// Runs a script from the environment, with its arguments, as the owner of the folder.
+const FILES_SCRIPT: &str = "folder=$1; shift; exec setpriv --reuid \"$(stat -c %u \"$folder\")\" \
+     --regid \"$(stat -c %g \"$folder\")\" --clear-groups bash -c \"$SCRIPT\" bash \"$@\"";
 
 /// The name of the container that gives access to a service's files.
 fn helper(container: &str) -> String {
@@ -453,18 +457,7 @@ pub type Sftp = Join<Pin<Box<dyn AsyncRead + Send>>, Pin<Box<dyn AsyncWrite + Se
 /// Starts an SFTP server with a service's volumes. Returns the connection, and the folders where
 /// the volumes are.
 pub async fn open_files(docker: &Docker, container: &str) -> Result<(Sftp, Vec<String>), String> {
-    let found = inspect(docker, container)
-        .await
-        .map_err(|error| explain(&error))?;
-    let mut volumes = found
-        .as_ref()
-        .map(volumes)
-        .ok_or("Start this service once to get files.")?;
-    if volumes.is_empty() {
-        return Err("This service doesn't keep any files.".into());
-    }
-    // The service's own volume is the one with the same name.
-    volumes.sort_by_key(|(name, folder)| (name != container, folder.clone()));
+    let volumes = file_volumes(docker, container).await?;
     let folders: Vec<String> = volumes.iter().map(|(_, folder)| folder.clone()).collect();
 
     let open = async {
@@ -481,6 +474,63 @@ pub async fn open_files(docker: &Docker, container: &str) -> Result<(Sftp, Vec<S
     };
     let connection = open.await.map_err(|error| explain(&error))?;
     Ok((connection, folders))
+}
+
+/// Runs a script with a service's files, as their owner. Returns its exit code and output.
+pub async fn run_with_files(
+    docker: &Docker,
+    container: &str,
+    script: &str,
+    mut env: Vec<String>,
+    arguments: Vec<String>,
+) -> Result<(Option<i64>, Vec<u8>), String> {
+    let volumes = file_volumes(docker, container).await?;
+    env.push(format!("SCRIPT={script}"));
+    let command = ["sh", "-c", FILES_SCRIPT, "sh", &volumes[0].1];
+    let config = ExecConfig {
+        cmd: Some(
+            command
+                .map(String::from)
+                .into_iter()
+                .chain(arguments)
+                .collect(),
+        ),
+        env: Some(env),
+        attach_stdout: Some(true),
+        attach_stderr: Some(true),
+        ..Default::default()
+    };
+    let work = async {
+        start_helper(docker, container, &volumes).await?;
+        let id = docker.create_exec(&helper(container), config).await?.id;
+        let mut text = Vec::new();
+        if let StartExecResults::Attached { mut output, .. } =
+            docker.start_exec(&id, None::<StartExecOptions>).await?
+        {
+            while let Some(part) = output.next().await {
+                text.extend_from_slice(&part?.into_bytes());
+            }
+        }
+        Ok((docker.inspect_exec(&id).await?.exit_code, text))
+    };
+    work.await.map_err(|error: Error| explain(&error))
+}
+
+/// The volumes with a service's files, with the most important one first.
+async fn file_volumes(docker: &Docker, container: &str) -> Result<Vec<(String, String)>, String> {
+    let found = inspect(docker, container)
+        .await
+        .map_err(|error| explain(&error))?;
+    let mut volumes = found
+        .as_ref()
+        .map(volumes)
+        .ok_or("Start this service once to get files.")?;
+    if volumes.is_empty() {
+        return Err("This service doesn't keep any files.".into());
+    }
+    // The service's own volume is the one with the same name.
+    volumes.sort_by_key(|(name, folder)| (name != container, folder.clone()));
+    Ok(volumes)
 }
 
 /// What helpers need to work with files of any owner.
@@ -520,7 +570,12 @@ async fn start_helper(
     if let Ok(found) = docker.inspect_container(&name, options).await {
         let runs = found.state.as_ref().and_then(|state| state.running) == Some(true);
         let used: HashSet<_> = self::volumes(&found).into_iter().collect();
-        if runs && used == volumes.iter().cloned().collect() {
+        // The panel may have been updated in the meantime.
+        let image = found
+            .config
+            .as_ref()
+            .and_then(|config| config.image.as_deref());
+        if runs && image == Some(HELPER_IMAGE) && used == volumes.iter().cloned().collect() {
             return Ok(());
         }
         remove_container(docker, &name).await?;

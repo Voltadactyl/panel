@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 
-import { join, parent, trail } from "./paths"
+import { isArchive, join, parent, trail, withoutEnding } from "./paths"
 
 test("join adds to a folder, unless it's a full path", () => {
   expect(join("/data", "a.txt")).toBe("/data/a.txt")
@@ -20,4 +20,11 @@ test("trail starts at the data folder", () => {
     { name: "b", path: "/var/lib/app/a/b" },
   ])
   expect(trail("/data", ["/data"])).toEqual([{ name: "/data", path: "/data" }])
+})
+
+test("archives are unpacked into a folder with their name", () => {
+  expect(isArchive("world.tar.gz")).toBe(true)
+  expect(isArchive("notes.txt")).toBe(false)
+  expect(withoutEnding("My.world.TAR.GZ")).toBe("My.world")
+  expect(withoutEnding(".zip")).toBe(".zip")
 })

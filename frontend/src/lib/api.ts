@@ -186,6 +186,22 @@ export type Folder = {
   }[]
 }
 
+/** Work on files that goes on in the background. */
+export type FileTask = {
+  id: number
+  text: string
+  is_done: boolean
+  error: string | null
+}
+
+export type FoundFile = {
+  path: string
+  kind: "folder" | "file"
+  /** Where the text is, unless it's in the name. */
+  line: number | null
+  text: string | null
+}
+
 export type ApiKey = {
   id: number
   name: string

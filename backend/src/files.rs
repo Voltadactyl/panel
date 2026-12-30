@@ -62,14 +62,14 @@ impl Files {
     }
 
     /// Checks that a path is in one of the folders, so that it doesn't show the helper's own files.
-    fn check(&self, path: &str) -> Result<String, ApiError> {
+    pub fn check(&self, path: &str) -> Result<String, ApiError> {
         clean(path, &self.folders).ok_or(ApiError::Invalid(
             "This isn't in the service's data folder.",
         ))
     }
 
     /// Like [`Self::check`], but for something in the folder and not the folder itself.
-    fn check_inside(&self, path: &str) -> Result<String, ApiError> {
+    pub fn check_inside(&self, path: &str) -> Result<String, ApiError> {
         let path = self.check(path)?;
         if self.folders.contains(&path) {
             return Err(ApiError::Invalid("The data folder itself has to stay."));
@@ -121,7 +121,7 @@ impl Files {
     }
 
     /// Shortens a path for the activity log.
-    fn target(&self, path: &str) -> String {
+    pub fn target(&self, path: &str) -> String {
         format!("{path} of {}", self.service)
     }
 }

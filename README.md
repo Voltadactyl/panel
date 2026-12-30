@@ -60,7 +60,7 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **Minecraft networks:** add Velocity, BungeeCord or Waterfall and enter the names of the servers behind it. On those servers, choose to let players join through a proxy. They then trust the proxy and have no public port.
 - **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token.
 - **Console:** shows a service's output live, and can switch to a shell inside its container. Game servers also have a box to send commands.
-- **Files:** browse, edit, upload and download a service's files, also while it's stopped. For large uploads, turn on SFTP (see [Deploy on Dokploy](#deploy-on-dokploy)) and use the address on the service's **Files** page with your panel password. With two-factor login on, set your program to ask for the password (in FileZilla, the logon type **Interactive**), so that it can ask for a code too. The first time, the panel builds a small helper image for this on the node.
+- **Files:** browse, edit, upload and download a service's files, also while it's stopped. You can also zip and unpack them, search names and text, and download a file straight from a link. For large uploads, turn on SFTP (see [Deploy on Dokploy](#deploy-on-dokploy)) and use the address on the service's **Files** page with your panel password. With two-factor login on, set your program to ask for the password (in FileZilla, the logon type **Interactive**), so that it can ask for a code too. The first time, the panel builds a small helper image for this on the node.
 - **Software:** change a Minecraft server's type and version, and install plugins, mods and modpacks from Modrinth, Hangar and SpigotMC. Modpacks come from Modrinth and change the server's type and version, so back up first.
 - **Minecraft settings:** change what's in `server.properties` with normal fields and switches, on the service's **Settings** page.
 - **Players:** see who's on a Minecraft: Java Edition server, and kick, ban, op or whitelist them with buttons.
@@ -101,6 +101,7 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 | `POST /api/services/{id}/start` | Also `stop`, `restart`, `suspend`, `unsuspend`, `reinstall` and `deploy` |
 | `POST /api/services/{id}/command` | Sends a command to a game server, such as `{"command": "list"}` |
 | `GET /api/services/{id}/files?path=/data` | Lists a folder. `DELETE` deletes a file or folder. |
+| `POST /api/services/{id}/files/zip` | Zips `{"folder": "/data", "names": ["world"], "name": "world.zip"}`. `/unzip` takes `path` and `to`, and `/fetch` takes `url` and `folder`. They go on in the background: `GET .../files/task` says how that goes. |
 | `GET /api/services/{id}/files/content?path=/data/a.zip` | Downloads a file. `POST` saves the request's body as one. |
 | `POST /api/services/{id}/move` | Moves it, such as `{"node_id": 2, "public_port": 25565}` |
 | `POST /api/services/{id}/databases` | Adds a database, such as `{"host_id": 3, "name": "luckperms"}`. `GET` lists them with their passwords. |

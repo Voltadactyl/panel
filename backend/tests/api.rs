@@ -1475,7 +1475,8 @@ async fn a_service_with_a_full_disk_is_stopped(db: PgPool) {
     let uri = format!("/api/services/{}", created["id"]);
     wait_until_ready(&admin, &uri).await;
     let watch = tokio::spawn(watch_disks(state.clone()));
-    for _ in 0..100 {
+    // Docker goes over every file, which is slow while other tests run.
+    for _ in 0..600 {
         if admin.get(&uri).await.1["disk_used"] != Value::Null {
             break;
         }
@@ -2022,6 +2023,147 @@ async fn site(routes: Router) -> String {
     let address = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, routes).await });
     address
+}
+
+/// Waits until the panel is done with a service's files, and returns what went wrong.
+async fn wait_for_files(client: &Client, files: &str) -> Value {
+    for _ in 0..300 {
+        let (_, task) = client.get(&format!("{files}/task")).await;
+        if task["is_done"] == true {
+            return task["error"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the work on the files doesn't end");
+}
+
+#[sqlx::test]
+async fn archives_links_and_searches_work(db: PgPool) {
+    let mut state = AppState::new(db.clone()).await.unwrap();
+    let named = [("content-disposition", "attachment; filename=\"my mod.jar\"")];
+    let routes = Router::new()
+        .route("/named", get(move || async move { (named, JAR) }))
+        .route("/a%20file.txt", get(|| async { "from the internet" }));
+    let web = site(routes).await;
+    state.sites = Arc::new(Sites {
+        allow_private: true,
+        ..Sites::default()
+    });
+    let admin = Client::with(&state).set_up().await;
+    let new = json!({ "name": "archives", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let id = &created["id"];
+    let uri = format!("/api/services/{id}");
+    let files = format!("{uri}/files");
+    wait_until_ready(&admin, &uri).await;
+    assert_eq!(admin.get(&format!("{files}/task")).await.1, Value::Null);
+
+    let write = async |path: &str, text: &str| {
+        let new = json!({ "path": path, "text": text });
+        let (status, body) = admin.put(&format!("{files}/text"), new).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    };
+    let make = json!({ "path": "/data/My world" });
+    admin.post(&format!("{files}/folder"), make).await;
+    write("/data/My world/level.txt", "one\nThe C:\\new Seed is 42\n").await;
+    write("/data/-r $(id).txt", "dash").await;
+
+    let zip = async |names: Value, name: &str| {
+        let new = json!({ "folder": "/data", "names": names, "name": name });
+        admin.post(&format!("{files}/zip"), new).await.0
+    };
+    let names = json!(["My world", "-r $(id).txt"]);
+    assert_eq!(zip(names.clone(), "backup").await, StatusCode::ACCEPTED);
+    assert_eq!(wait_for_files(&admin, &files).await, Value::Null);
+    assert_eq!(zip(names, "backup.zip").await, StatusCode::CONFLICT);
+    for (names, name) in [
+        (json!([]), "a"),
+        (json!(["../etc"]), "a"),
+        (json!([".."]), "a"),
+        (json!(["My world"]), "../a"),
+    ] {
+        assert_eq!(zip(names, name).await, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(zip(json!(["gone"]), "b").await, StatusCode::ACCEPTED);
+    assert!(wait_for_files(&admin, &files).await.is_string());
+
+    let unzip = async |path: &str, to: &str| {
+        let new = json!({ "path": path, "to": to });
+        admin.post(&format!("{files}/unzip"), new).await.0
+    };
+    let status = unzip("/data/backup.zip", "/data/copy/here").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(wait_for_files(&admin, &files).await, Value::Null);
+    let seen = "cd /data/copy/here; cat './-r $(id).txt'; stat -c ' %u' 'My world/level.txt'; ls -A /data | grep -c '\\.zip'";
+    assert_eq!(run_in(&db, id, seen).await, "dash 999\n1\n");
+    // Replaces what's there.
+    write("/data/copy/here/My world/level.txt", "changed").await;
+    unzip("/data/backup.zip", "/data/copy/here").await;
+    assert_eq!(wait_for_files(&admin, &files).await, Value::Null);
+    let seen = "tail -n 1 '/data/copy/here/My world/level.txt'; cd /data; tar czf copy.tar.gz -C copy here; chown 999 copy.tar.gz";
+    assert_eq!(run_in(&db, id, seen).await, "The C:\\new Seed is 42\n");
+    unzip("/data/copy.tar.gz", "/data/other").await;
+    assert_eq!(wait_for_files(&admin, &files).await, Value::Null);
+    assert_eq!(
+        run_in(&db, id, "ls /data/other/here").await.lines().count(),
+        2
+    );
+    let status = unzip("/data/copy/here/My world/level.txt", "/data").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    write("/data/broken.zip", "not a zip").await;
+    unzip("/data/broken.zip", "/data").await;
+    assert!(wait_for_files(&admin, &files).await.is_string());
+
+    // Text is found without looking at capitals, and is never a pattern or an option.
+    let search = async |text: &str| {
+        let query = format!("{files}/search?path=/data&text={text}");
+        admin.get(&query).await
+    };
+    let (status, found) = search("c%3A%5Cnew%20SEED").await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let found = found.as_array().unwrap();
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(found.contains(&json!({
+        "path": "/data/My world/level.txt", "kind": "file",
+        "line": 2, "text": "The C:\\new Seed is 42",
+    })));
+    let (_, found) = search("my%20WORLD").await;
+    let expected =
+        json!({ "path": "/data/My world", "kind": "folder", "line": null, "text": null });
+    assert!(found.as_array().unwrap().contains(&expected), "{found}");
+    assert_eq!(search("-r%20%24").await.1.as_array().unwrap().len(), 3);
+    assert_eq!(search("s..d").await.1, json!([]));
+    assert_eq!(search("a").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let fetch = async |client: &Client, url: &str, name: &str| {
+        let new = json!({ "url": url, "folder": "/data", "name": name });
+        client.post(&format!("{files}/fetch"), new).await.0
+    };
+    for (path, name) in [("named", ""), ("a%20file.txt", ""), ("named", "own.jar")] {
+        let status = fetch(&admin, &format!("{web}/{path}"), name).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{path}");
+        assert_eq!(wait_for_files(&admin, &files).await, Value::Null);
+    }
+    let seen = "cd /data; cat 'a file.txt'; cmp 'my mod.jar' own.jar && echo ' same'";
+    assert_eq!(run_in(&db, id, seen).await, "from the internet same\n");
+    let named = format!("{web}/named");
+    assert_eq!(fetch(&admin, &named, "").await, StatusCode::CONFLICT);
+    let missing = format!("{web}/missing");
+    assert_eq!(fetch(&admin, &missing, "").await, StatusCode::BAD_GATEWAY);
+    // Outside of tests, what's on the panel's own network can't be reached.
+    let normal = Client::with(&AppState::new(db.clone()).await.unwrap())
+        .login("admin")
+        .await;
+    for url in [
+        named.as_str(),
+        "http://localhost/",
+        "file:///etc/passwd",
+        "x",
+    ] {
+        let status = fetch(&normal, url, "new").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{url}");
+    }
+    remove(&admin, &uri).await;
 }
 
 #[sqlx::test]

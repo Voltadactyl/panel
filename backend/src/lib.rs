@@ -13,6 +13,7 @@ mod disk;
 mod docker;
 mod eggs;
 mod error;
+mod file_tasks;
 mod files;
 mod github;
 mod mail;
@@ -60,6 +61,7 @@ pub struct AppState {
     pub(crate) nodes: Arc<nodes::Nodes>,
     pub(crate) runtime: Arc<services::Runtime>,
     pub(crate) tickets: Arc<terminal::Tickets>,
+    pub(crate) file_tasks: Arc<file_tasks::Tasks>,
     pub(crate) http: reqwest::Client,
     pub sites: Arc<Sites>,
 }
@@ -71,6 +73,8 @@ pub struct Sites {
     pub spiget: String,
     /// Where to check the answers to a captcha, by its provider.
     pub captcha: HashMap<String, String>,
+    /// Whether files can also be downloaded from the panel's own network. Only for tests.
+    pub allow_private: bool,
 }
 
 impl Default for Sites {
@@ -80,6 +84,7 @@ impl Default for Sites {
             hangar: "https://hangar.papermc.io".into(),
             spiget: "https://api.spiget.org".into(),
             captcha: captcha::sites(),
+            allow_private: false,
         }
     }
 }
@@ -99,15 +104,7 @@ impl AppState {
         let crypto = rustls::crypto::ring::default_provider();
         // Fails if there already is one, which is just as good.
         let _ = crypto.install_default();
-        let http = reqwest::Client::builder()
-            .user_agent(concat!(
-                "Voltadactyl/panel/",
-                env!("CARGO_PKG_VERSION"),
-                " (github.com/Voltadactyl/panel)"
-            ))
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30))
-            .build()?;
+        let http = http().build()?;
         Ok(Self {
             db,
             passwords: auth::Passwords::new().map_err(|error| error.to_string())?,
@@ -115,10 +112,23 @@ impl AppState {
             nodes: Arc::new(nodes),
             runtime: Arc::default(),
             tickets: Arc::default(),
+            file_tasks: Arc::default(),
             http,
             sites: Arc::default(),
         })
     }
+}
+
+/// How the panel visits other websites.
+fn http() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .user_agent(concat!(
+            "Voltadactyl/panel/",
+            env!("CARGO_PKG_VERSION"),
+            " (github.com/Voltadactyl/panel)"
+        ))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
 }
 
 /// Gives an account a new password, for someone at the server who can't log in anymore.
@@ -347,6 +357,11 @@ fn service_files() -> Router<AppState> {
         )
         .route("/api/services/{id}/files/folder", post(files::make_folder))
         .route("/api/services/{id}/files/rename", post(files::rename))
+        .route("/api/services/{id}/files/task", get(file_tasks::show))
+        .route("/api/services/{id}/files/zip", post(file_tasks::zip))
+        .route("/api/services/{id}/files/unzip", post(file_tasks::unzip))
+        .route("/api/services/{id}/files/fetch", post(file_tasks::fetch))
+        .route("/api/services/{id}/files/search", get(file_tasks::search))
         .route(
             "/api/services/{id}/files/content",
             get(files::download)

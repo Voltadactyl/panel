@@ -22,3 +22,15 @@ export function trail(
   }
   return steps
 }
+
+const ARCHIVE = /\.(zip|jar|mrpack|tar|tgz|tbz2|txz|tar\.(gz|bz2|xz))$/i
+
+/** Whether the panel can unpack a file. */
+export function isArchive(name: string): boolean {
+  return ARCHIVE.test(name)
+}
+
+/** A folder to unpack an archive into, named after it. */
+export function withoutEnding(name: string): string {
+  return name.replace(ARCHIVE, "") || name
+}

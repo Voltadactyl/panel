@@ -8,7 +8,9 @@ import {
   api,
   type Addons,
   type AddonSource,
+  type FileTask,
   type Folder,
+  type FoundFile,
   type PlayerAction,
   type Players,
   type Property,
@@ -368,6 +370,38 @@ export async function makeFolder(id: number, path: string) {
 
 export async function renameFile(id: number, from: string, to: string) {
   return changeFiles(id, "/rename", "POST", { from, to })
+}
+
+export async function zipFiles(
+  id: number,
+  folder: string,
+  names: string[],
+  name: string
+) {
+  return changeFiles(id, "/zip", "POST", { folder, names, name })
+}
+
+export async function unzipFile(id: number, path: string, to: string) {
+  return changeFiles(id, "/unzip", "POST", { path, to })
+}
+
+export async function fetchFile(
+  id: number,
+  url: string,
+  folder: string,
+  name: string
+) {
+  return changeFiles(id, "/fetch", "POST", { url, folder, name })
+}
+
+/** What the panel is doing with a service's files right now. */
+export async function fileTask(id: number) {
+  return authedApi<FileTask | null>(`/services/${Number(id)}/files/task`)
+}
+
+export async function searchFiles(id: number, path: string, text: string) {
+  const query = new URLSearchParams({ path, text })
+  return authedApi<FoundFile[]>(`/services/${Number(id)}/files/search?${query}`)
 }
 
 export async function removeFile(id: number, path: string) {
