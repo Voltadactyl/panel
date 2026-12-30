@@ -111,6 +111,16 @@ async fn load_keys(db: &PgPool) -> Result<Keys, ApiError> {
     Ok(Keys { folder, public })
 }
 
+/// Makes a private key that isn't kept on disk.
+pub async fn new_key() -> io::Result<String> {
+    let name = random_hex(8).map_err(|_| io::Error::other("no randomness"))?;
+    let folder = std::env::temp_dir().join(format!("voltadactyl-{name}"));
+    fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    let made = generate(&folder).await;
+    fs::remove_dir(&folder)?;
+    Ok(made?.0)
+}
+
 async fn generate(folder: &Path) -> io::Result<(String, String)> {
     let path = folder.join("new");
     let made = Command::new("ssh-keygen")

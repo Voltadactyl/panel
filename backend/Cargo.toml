@@ -12,6 +12,8 @@ bollard = { version = "0.22.0", features = ["buildkit_providerless", "time"] }
 futures-util = "0.3.34"
 getrandom = "0.4.4"
 lettre = { version = "0.11.27", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "flate2"] }
+russh-sftp = "4.0.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
@@ -19,6 +21,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 sysinfo = { version = "0.40.5", default-features = false, features = ["disk", "system"] }
 time = { version = "0.3", features = ["parsing"] }
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "process", "time", "io-util", "fs"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
 tower-http = { version = "0.7.1", features = ["trace"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"

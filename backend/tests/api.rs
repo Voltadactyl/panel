@@ -17,7 +17,7 @@ use tokio::{
 };
 use tokio_tungstenite::connect_async;
 use tower::ServiceExt;
-use voltadactyl::{AppState, router, watch_disks};
+use voltadactyl::{AppState, router, serve_sftp_on, watch_disks};
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -1098,6 +1098,172 @@ async fn output_can_be_followed_across_a_restart(db: PgPool) {
     let (status, _) = admin.post(&format!("{uri}/command"), command).await;
     assert_eq!(status, StatusCode::CONFLICT, "only games take commands");
     remove(&admin, &uri).await;
+}
+
+/// Sends or gets the raw content of a file.
+async fn content(
+    client: &Client,
+    method: Method,
+    uri: &str,
+    body: Vec<u8>,
+) -> (StatusCode, Vec<u8>) {
+    let token = client.token.as_ref().unwrap();
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body))
+        .unwrap();
+    let response = client.api.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, bytes.to_vec())
+}
+
+#[sqlx::test]
+async fn files_can_be_managed(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let new = json!({ "name": "files", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let id = &created["id"];
+    let uri = format!("/api/services/{id}");
+    let files = format!("{uri}/files");
+    wait_until_ready(&admin, &uri).await;
+
+    let folder = json!({ "path": "/data/My plugins" });
+    let (status, body) = admin.post(&format!("{files}/folder"), folder.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _) = admin.post(&format!("{files}/folder"), folder).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let text = format!("{files}/text");
+    let new = json!({ "path": "/data/My plugins/config.yml", "text": "motd: Héllo\n" });
+    assert_eq!(admin.put(&text, new).await.0, StatusCode::NO_CONTENT);
+    // The service can use it, because it has the same owner as its other files.
+    let seen =
+        "cat '/data/My plugins/config.yml'; stat -c '%u' /data '/data/My plugins/config.yml'";
+    assert_eq!(run_in(&db, id, seen).await, "motd: Héllo\n999\n999\n");
+
+    // More than the usual limit for a request, and not text.
+    let large: Vec<u8> = (0..5_000_000u32).map(|n| (n % 251) as u8).collect();
+    let at = format!("{files}/content?path=/data/world.zip");
+    let (status, _) = content(&admin, Method::POST, &at, large.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = admin.get(&format!("{text}?path=/data/world.zip")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Everything also works while the service is stopped.
+    admin.post(&format!("{uri}/stop"), json!({})).await;
+    let (status, back) = content(&admin, Method::GET, &at, Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(back == large, "the file changed on the way");
+    let (_, read) = admin
+        .get(&format!("{text}?path=/data/My%20plugins/config.yml"))
+        .await;
+    assert_eq!(read["text"], "motd: Héllo\n");
+    let names = async || {
+        let (status, list) = admin.get(&files).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["path"], "/data");
+        let entries = list["entries"].as_array().unwrap().iter();
+        entries
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .filter(|name| !name.contains("append") && !name.contains("rdb"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names().await, ["My plugins", "world.zip"]);
+    let move_it = json!({ "from": "/data/world.zip", "to": "/data/My plugins/world.zip" });
+    let (status, _) = admin
+        .post(&format!("{files}/rename"), move_it.clone())
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = admin.post(&format!("{files}/rename"), move_it).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    for (path, expected) in [
+        ("/etc/passwd", StatusCode::UNPROCESSABLE_ENTITY),
+        ("/data/../etc", StatusCode::UNPROCESSABLE_ENTITY),
+        ("/data", StatusCode::UNPROCESSABLE_ENTITY),
+        ("/data/nothing", StatusCode::NOT_FOUND),
+        ("/data/My%20plugins", StatusCode::NO_CONTENT),
+    ] {
+        let status = admin.delete(&format!("{files}?path={path}")).await;
+        assert_eq!(status, expected, "{path}");
+    }
+    assert!(names().await.is_empty());
+    // Removing it also removes the helper, which would keep the volume in use.
+    remove(&admin, &uri).await;
+}
+
+#[sqlx::test]
+async fn files_are_served_over_sftp(db: PgPool) {
+    let state = AppState::new(db.clone()).await.unwrap();
+    let admin = Client::with(&state).set_up().await;
+    let new = json!({ "name": "sftp", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let id = &created["id"];
+    let uri = format!("/api/services/{id}");
+    wait_until_ready(&admin, &uri).await;
+    admin.post("/api/users", account("member")).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(serve_sftp_on(state, listener));
+
+    let folder = std::env::temp_dir().join(format!("voltadactyl-sftp-{port}"));
+    std::fs::create_dir(&folder).unwrap();
+    let ask = folder.join("ask");
+    std::fs::write(&ask, "#!/bin/sh\necho \"$PASSWORD\"\n").unwrap();
+    std::fs::set_permissions(&ask, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::write(folder.join("large"), vec![7u8; 3_000_000]).unwrap();
+    // The program that people use, with a batch of commands.
+    let run = async |user: &str, password: &str, batch: &str| {
+        let file = folder.join("batch");
+        std::fs::write(&file, batch).unwrap();
+        // Asking for a password doesn't work with -b, so the batch comes in like typed commands.
+        let done = tokio::process::Command::new("sftp")
+            .args(["-F", "/dev/null", "-P", &port.to_string()])
+            .args(["-o", "StrictHostKeyChecking=no"])
+            .args(["-o", "UserKnownHostsFile=/dev/null"])
+            .args(["-o", "NumberOfPasswordPrompts=1"])
+            .arg(format!("{user}@127.0.0.1"))
+            .current_dir(&folder)
+            .env("SSH_ASKPASS", &ask)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env("PASSWORD", password)
+            .stdin(std::fs::File::open(&file).unwrap())
+            .output();
+        let done = timeout(Duration::from_secs(40), done)
+            .await
+            .unwrap()
+            .unwrap();
+        let text = String::from_utf8_lossy(&done.stdout).into_owned();
+        (text, String::from_utf8_lossy(&done.stderr).into_owned())
+    };
+    let user = format!("admin.{id}");
+    let (out, err) = run(&user, PASSWORD, "pwd\nput large\nls -l\nget large back\n").await;
+    assert!(
+        out.contains("/data") && out.contains("3000000"),
+        "{out}\n{err}"
+    );
+    let back = std::fs::read(folder.join("back")).unwrap();
+    assert_eq!(back, vec![7u8; 3_000_000]);
+    let owner = run_in(&db, id, "stat -c '%u %s' /data/large").await;
+    assert_eq!(owner, "999 3000000\n");
+
+    for (user, password) in [
+        (user.as_str(), "wrong password"),
+        (&format!("member.{id}"), PASSWORD),
+        ("admin", PASSWORD),
+        ("nobody.1", PASSWORD),
+    ] {
+        let (out, err) = run(user, password, "ls\n").await;
+        assert!(err.contains("Permission denied"), "{user}: {out}\n{err}");
+    }
+    let (out, err) = run("admin.999", PASSWORD, "ls\n").await;
+    assert!(
+        !out.contains("large") && err.contains("no longer exists"),
+        "{out}\n{err}"
+    );
+    remove(&admin, &uri).await;
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 /// Runs a command in a service's container and returns what it printed.

@@ -1,11 +1,12 @@
 use std::{
     collections::{HashMap, HashSet},
     io,
-    pin::pin,
+    pin::{Pin, pin},
     time::Duration,
 };
 
 use axum::body::Bytes;
+use bollard::container::LogOutput;
 use bollard::exec::{StartExecOptions, StartExecResults};
 use bollard::{
     Docker, body_try_stream,
@@ -29,9 +30,15 @@ use bollard::{
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
-    sync::mpsc::{Sender, channel},
+    io::{AsyncRead, AsyncWrite, Join, join},
+    sync::{
+        Mutex,
+        mpsc::{Sender, channel},
+    },
     time::{sleep, timeout},
 };
+
+use tokio_util::io::StreamReader;
 
 /// Services share this network, so they can reach each other by name.
 const NETWORK: &str = "voltadactyl";
@@ -293,6 +300,8 @@ pub async fn transfer(
             pull(to, &image).await?;
         }
         stop(from, &container).await?;
+        // Otherwise someone could still change files that are already copied.
+        remove_container(from, &helper(&container)).await?;
         let volumes = volumes(&old);
         let mounts = volumes.iter().map(|volume| (volume.clone(), true));
         create(to, spec, image, mounts.collect(), !was_running).await?;
@@ -332,6 +341,182 @@ pub async fn transfer(
         remove_image(from, &image).await;
     }
     Ok(())
+}
+
+/// The image of the helpers. Its number changes along with the Dockerfile.
+const HELPER_IMAGE: &str = "voltadactyl-files:1";
+const HELPER_DOCKERFILE: &str = include_str!("files.Dockerfile");
+
+/// Stops by itself after ten minutes without anyone using it.
+const HELPER_SCRIPT: &str = "idle=0; while [ $idle -lt 10 ]; do sleep 60; \
+     if grep -qs sftp-server /proc/[0-9]*/comm; then idle=0; else idle=$((idle + 1)); fi; done";
+
+/// Runs as the owner of the folder, who needs a name for the SFTP server to start.
+const SFTP_SCRIPT: &str = "set -- \"$1\" $(stat -c '%u %g' \"$1\"); \
+     getent passwd \"$2\" > /dev/null || echo \"files:x:$2:$3::/:/bin/sh\" >> /etc/passwd; \
+     exec setpriv --reuid \"$2\" --regid \"$3\" --clear-groups /usr/lib/openssh/sftp-server -d \"$1\"";
+
+/// The name of the container that gives access to a service's files.
+fn helper(container: &str) -> String {
+    format!("{container}-files")
+}
+
+/// A connection to an SFTP server.
+pub type Sftp = Join<Pin<Box<dyn AsyncRead + Send>>, Pin<Box<dyn AsyncWrite + Send>>>;
+
+/// Starts an SFTP server with a service's volumes. Returns the connection, and the folders where
+/// the volumes are.
+pub async fn open_files(docker: &Docker, container: &str) -> Result<(Sftp, Vec<String>), String> {
+    let found = inspect(docker, container)
+        .await
+        .map_err(|error| explain(&error))?;
+    let mut volumes = found
+        .as_ref()
+        .map(volumes)
+        .ok_or("Start this service once to get files.")?;
+    if volumes.is_empty() {
+        return Err("This service doesn't keep any files.".into());
+    }
+    // The service's own volume is the one with the same name.
+    volumes.sort_by_key(|(name, folder)| (name != container, folder.clone()));
+    let folders: Vec<String> = volumes.iter().map(|(_, folder)| folder.clone()).collect();
+
+    let open = async {
+        start_helper(docker, container, &volumes).await?;
+        match start_sftp(docker, container, &folders[0]).await {
+            // It may have just stopped by itself.
+            Err(error) if is_status(&error, 404) || is_status(&error, 409) => {
+                remove_container(docker, &helper(container)).await?;
+                start_helper(docker, container, &volumes).await?;
+                start_sftp(docker, container, &folders[0]).await
+            }
+            other => other,
+        }
+    };
+    let connection = open.await.map_err(|error| explain(&error))?;
+    Ok((connection, folders))
+}
+
+async fn start_helper(
+    docker: &Docker,
+    container: &str,
+    volumes: &[(String, String)],
+) -> Result<(), Error> {
+    // Only one at a time, so that two visitors don't get in each other's way.
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let _turn = TURN.lock().await;
+
+    let name = helper(container);
+    let options = None::<InspectContainerOptions>;
+    if let Ok(found) = docker.inspect_container(&name, options).await {
+        let runs = found.state.as_ref().and_then(|state| state.running) == Some(true);
+        let used: HashSet<_> = self::volumes(&found).into_iter().collect();
+        if runs && used == volumes.iter().cloned().collect() {
+            return Ok(());
+        }
+        remove_container(docker, &name).await?;
+    }
+
+    let options = None::<InspectImageOptions>;
+    if docker.inspect_image(HELPER_IMAGE, options).await.is_err() {
+        let code = stream::iter([Ok(tar("Dockerfile", HELPER_DOCKERFILE.as_bytes()))]);
+        build(docker, HELPER_IMAGE, "Dockerfile", code, |_| {}).await?;
+    }
+    let mounts = volumes.iter().map(|(name, target)| Mount {
+        typ: Some(MountType::VOLUME),
+        source: Some(name.clone()),
+        target: Some(target.clone()),
+        volume_options: Some(MountVolumeOptions {
+            no_copy: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let capabilities = [
+        "CHOWN",
+        "DAC_OVERRIDE",
+        "FOWNER",
+        "FSETID",
+        "SETGID",
+        "SETUID",
+    ];
+    let body = ContainerCreateBody {
+        image: Some(HELPER_IMAGE.into()),
+        cmd: Some(vec!["sh".into(), "-c".into(), HELPER_SCRIPT.into()]),
+        host_config: Some(HostConfig {
+            auto_remove: Some(true),
+            init: Some(true),
+            mounts: Some(mounts.collect()),
+            network_mode: Some("none".into()),
+            cap_drop: Some(vec!["ALL".into()]),
+            cap_add: Some(capabilities.map(String::from).into()),
+            security_opt: Some(vec!["no-new-privileges".into()]),
+            memory: Some(256 * 1024 * 1024),
+            pids_limit: Some(100),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let options = CreateContainerOptionsBuilder::new().name(&name).build();
+    docker.create_container(Some(options), body).await?;
+    docker
+        .start_container(&name, None::<StartContainerOptions>)
+        .await?;
+    Ok(())
+}
+
+async fn start_sftp(docker: &Docker, container: &str, folder: &str) -> Result<Sftp, Error> {
+    let config = ExecConfig {
+        cmd: Some(
+            ["sh", "-c", SFTP_SCRIPT, "sh", folder]
+                .map(String::from)
+                .into(),
+        ),
+        attach_stdin: Some(true),
+        attach_stdout: Some(true),
+        attach_stderr: Some(true),
+        ..Default::default()
+    };
+    let id = docker.create_exec(&helper(container), config).await?.id;
+    let options = None::<StartExecOptions>;
+    let StartExecResults::Attached { output, input } = docker.start_exec(&id, options).await?
+    else {
+        return Err(io::Error::other("the SFTP server started without a connection").into());
+    };
+    let output = output.filter_map(async |part| match part {
+        Ok(LogOutput::StdOut { message }) => Some(Ok(message)),
+        Ok(other) => {
+            tracing::warn!("the SFTP server said: {other}");
+            None
+        }
+        Err(error) => Some(Err(io::Error::other(error))),
+    });
+    Ok(join(Box::pin(StreamReader::new(output.boxed())), input))
+}
+
+/// A tar archive with one small file.
+fn tar(name: &str, content: &[u8]) -> Vec<u8> {
+    let mut header = [0u8; 512];
+    let size = format!("{:011o}", content.len());
+    let fields: [(usize, &[u8]); 7] = [
+        (0, name.as_bytes()),
+        (100, b"0000644"),
+        (124, size.as_bytes()),
+        (136, b"00000000000"),
+        // The sum is made as if it's all spaces.
+        (148, b"        "),
+        (156, b"0"),
+        (257, b"ustar\x0000"),
+    ];
+    for (start, value) in fields {
+        header[start..start + value.len()].copy_from_slice(value);
+    }
+    let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut archive = [&header, content].concat();
+    // Files fill whole blocks, and two empty ones mark the end.
+    archive.resize(archive.len().next_multiple_of(512) + 1024, 0);
+    archive
 }
 
 /// Runs a shell script in a running container and returns what it printed. Fails with the last
@@ -710,6 +895,8 @@ async fn remove_container(docker: &Docker, container: &str) -> Result<(), Error>
 /// Deletes the service's container and all of its data.
 pub async fn remove(docker: &Docker, container: &str) -> Result<(), Error> {
     let found = inspect(docker, container).await?;
+    // It also uses the volumes.
+    remove_container(docker, &helper(container)).await?;
     remove_container(docker, container).await?;
     remove_container(docker, &previous(container)).await?;
     let used = found.as_ref().map(volumes).unwrap_or_default();

@@ -51,6 +51,7 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **Minecraft networks:** add Velocity, BungeeCord or Waterfall and enter the names of the servers behind it. On those servers, choose to let players join through a proxy. They then trust the proxy and have no public port.
 - **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token, which is stored unencrypted in the panel's database.
 - **Console:** shows a service's output live. Game servers also have a box to send commands.
+- **Files:** browse, edit, upload and download a service's files, also while it's stopped. For large uploads, use an SFTP program with the address on the service's **Files** page and your panel password. The first time, the panel builds a small helper image for this on the node.
 - **Limits:** each service can have a memory, CPU and disk limit. The panel measures disk space every minute and stops a service that uses more, so it can go over for a moment. Builds don't count towards the limits.
 - **Between services:** services on the same node share a private network and connect using each other's names.
 - **Domains:** apps and your own images can have a domain with HTTPS. This uses the proxy that comes with Dokploy, so it needs Dokploy on the server the service runs on. Point the domain to that server with an A record first.
@@ -80,6 +81,8 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 | `POST /api/services` | Adds one, such as `{"name": "cache", "template": "valkey", "memory_mb": 256}` |
 | `POST /api/services/{id}/start` | Also `stop`, `restart`, `suspend`, `unsuspend`, `reinstall` and `deploy` |
 | `POST /api/services/{id}/command` | Sends a command to a game server, such as `{"command": "list"}` |
+| `GET /api/services/{id}/files?path=/data` | Lists a folder. `DELETE` deletes a file or folder. |
+| `GET /api/services/{id}/files/content?path=/data/a.zip` | Downloads a file. `POST` saves the request's body as one. |
 | `POST /api/services/{id}/move` | Moves it, such as `{"node_id": 2, "public_port": 25565}` |
 | `POST /api/services/{id}/databases` | Adds a database, such as `{"host_id": 3, "name": "luckperms"}`. `GET` lists them with their passwords. |
 | `PUT /api/services/{id}/settings` | Sets its limits, such as `{"memory_mb": 512, "cpus": 1, "disk_mb": 2000}`. Limits you leave out are removed. |
@@ -107,5 +110,7 @@ Create a **Compose** service from this repository. It runs the panel and its Pos
 - **Compose path:** `./docker-compose.yml`
 - **Environment:** `POSTGRES_PASSWORD=` followed by a long random password
 - **Domain:** service `panel`, container port `3000`, with HTTPS on
+
+SFTP uses port 2022 of the server, so open that in its firewall if you want to use it. If something else already has that port, set `SFTP_PORT=` to another one.
 
 Set the password before the first deploy. Postgres keeps the first one it starts with.

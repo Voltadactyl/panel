@@ -1,4 +1,7 @@
-use std::{borrow::Cow, fmt::Display};
+use std::{
+    borrow::Cow,
+    fmt::{self, Display},
+};
 
 use axum::{
     Json,
@@ -39,6 +42,24 @@ impl ApiError {
             Some(db) if db.is_unique_violation() => Self::Conflict(message),
             _ => error.into(),
         }
+    }
+}
+
+impl Display for ApiError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Invalid(message)
+            | Self::Unauthorized(message)
+            | Self::Forbidden(message)
+            | Self::Conflict(message)
+            | Self::TooMany(message)
+            | Self::BadGateway(message)
+            | Self::Unavailable(message)
+            | Self::NotFound(message) => message,
+            Self::Docker(message) | Self::Refused(message) => message,
+            Self::Unconfirmed => "Confirm your email address first.",
+            Self::Internal(_) => "Something went wrong in the backend. Check its logs.",
+        })
     }
 }
 

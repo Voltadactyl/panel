@@ -310,6 +310,29 @@ pub async fn locate(state: &AppState, id: i64) -> Result<(Docker, String), ApiEr
     Ok((state.nodes.docker(row.node_id).await?, row.container))
 }
 
+/// Where the files of a service are.
+pub struct Place {
+    pub docker: Docker,
+    pub container: String,
+    pub name: String,
+}
+
+/// Where the files of a service are, unless they're about to be moved or deleted.
+pub async fn files(state: &AppState, id: i64) -> Result<Place, ApiError> {
+    let row = find(state, id).await?;
+    if let Some(Work::Busy("moving" | "removing" | "reinstalling")) = state.runtime.work().get(&id)
+    {
+        return Err(ApiError::Conflict(
+            "This service is still busy. Try again in a moment.",
+        ));
+    }
+    Ok(Place {
+        docker: state.nodes.docker(row.node_id).await?,
+        container: row.container,
+        name: row.name,
+    })
+}
+
 /// The name of a service on a node that can be reached.
 pub async fn name(state: &AppState, id: i64) -> Result<String, ApiError> {
     let row = find(state, id).await?;

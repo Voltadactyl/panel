@@ -7,11 +7,13 @@ mod databases;
 mod disk;
 mod docker;
 mod error;
+mod files;
 mod github;
 mod mail;
 mod nodes;
 mod server;
 mod services;
+mod sftp;
 mod templates;
 mod terminal;
 mod tunnel;
@@ -23,11 +25,14 @@ use std::{
 };
 
 use axum::{
-    Json, Router, middleware,
+    Json, Router,
+    extract::DefaultBodyLimit,
+    middleware,
     routing::{delete, get, patch, post, put},
 };
 use sqlx::PgPool;
 use sysinfo::System;
+use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 
 #[derive(Clone)]
@@ -72,6 +77,21 @@ pub async fn watch_github(state: AppState) {
 /// Stops services that use too much disk space. Runs until the panel stops.
 pub async fn watch_disks(state: AppState) {
     services::limit_disks(state).await;
+}
+
+/// Serves files over SFTP. Runs until the panel stops.
+pub async fn serve_sftp(state: AppState) {
+    // The rest of the panel works without it.
+    if let Err(error) = sftp::serve(state).await {
+        tracing::error!(%error, "couldn't serve SFTP");
+    }
+}
+
+/// Like [`serve_sftp`], on a port that's already open.
+pub async fn serve_sftp_on(state: AppState, listener: TcpListener) {
+    if let Err(error) = sftp::serve_on(state, listener).await {
+        tracing::error!(%error, "couldn't serve SFTP");
+    }
 }
 
 pub fn router(state: AppState) -> Router {
@@ -132,6 +152,22 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/services/{id}/databases/{database}",
             delete(databases::remove),
+        )
+        .route(
+            "/api/services/{id}/files",
+            get(files::list).delete(files::remove),
+        )
+        .route(
+            "/api/services/{id}/files/text",
+            get(files::read).put(files::write),
+        )
+        .route("/api/services/{id}/files/folder", post(files::make_folder))
+        .route("/api/services/{id}/files/rename", post(files::rename))
+        .route(
+            "/api/services/{id}/files/content",
+            get(files::download)
+                .post(files::upload)
+                .layer(DefaultBodyLimit::disable()),
         )
         .route("/api/services/{id}/command", post(services::command))
         .route("/api/services/{id}/move", post(services::move_to))
