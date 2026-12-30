@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  Clock01Icon,
   ComputerTerminal01Icon,
   DatabaseIcon,
   Folder01Icon,
@@ -20,6 +21,7 @@ const TABS = [
   { path: "/files", label: "Files", icon: Folder01Icon },
   { path: "/network", label: "Network", icon: Globe02Icon },
   { path: "/databases", label: "Databases", icon: DatabaseIcon },
+  { path: "/schedules", label: "Schedules", icon: Clock01Icon },
   { path: "/settings", label: "Settings", icon: Settings02Icon },
   { path: "/manage", label: "Manage", icon: Wrench01Icon },
 ]

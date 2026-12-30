@@ -17,7 +17,7 @@ use tokio::{
 };
 use tokio_tungstenite::connect_async;
 use tower::ServiceExt;
-use voltadactyl::{AppState, router, serve_sftp_on, watch_disks};
+use voltadactyl::{AppState, router, serve_sftp_on, watch_disks, watch_schedules};
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -1264,6 +1264,70 @@ async fn files_are_served_over_sftp(db: PgPool) {
     );
     remove(&admin, &uri).await;
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[sqlx::test]
+async fn schedules_run_by_themselves(db: PgPool) {
+    let state = AppState::new(db.clone()).await.unwrap();
+    let admin = Client::with(&state).set_up().await;
+    let new = json!({ "name": "timed", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let uri = format!("/api/services/{}", created["id"]);
+    let schedules = format!("{uri}/schedules");
+    wait_until_ready(&admin, &uri).await;
+
+    for (wrong, expected) in [
+        (
+            json!({ "cron": "61 * * * *", "action": "stop" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({ "cron": "* * * * *", "action": "stop", "timezone": "Mars/Base" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        // Only game servers take commands.
+        (
+            json!({ "cron": "* * * * *", "action": "command", "command": "list" }),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (status, body) = admin.post(&schedules, wrong).await;
+        assert_eq!(status, expected, "{body}");
+    }
+    let stop = json!({ "cron": "* * * * *", "action": "stop", "timezone": "Asia/Kolkata" });
+    assert_eq!(admin.post(&schedules, stop).await.0, StatusCode::CREATED);
+    // Only matches if the time zone is ignored, so it shouldn't run.
+    let hour: i32 = sqlx::query_scalar("SELECT extract(hour FROM now() AT TIME ZONE 'UTC')::int")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let cron = format!("* {hour} * * *");
+    let start = json!({ "cron": cron, "action": "start", "timezone": "Asia/Tokyo" });
+    let (_, idle) = admin.post(&schedules, start).await;
+
+    let watcher = tokio::spawn(watch_schedules(state));
+    let stopped = async {
+        while admin.get(&uri).await.1["status"] != "stopped" {
+            sleep(Duration::from_millis(200)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), stopped).await.unwrap();
+    let (_, list) = admin.get(&schedules).await;
+    assert!(list[0]["last_run_at"].is_i64(), "{list}");
+    assert_eq!(list[0]["last_error"], Value::Null);
+    assert_eq!(list[1]["last_run_at"], Value::Null, "{list}");
+    let (_, activity) = admin.get("/api/activity").await;
+    let entry = &activity["entries"][0];
+    assert_eq!(
+        (&entry["action"], &entry["username"]),
+        (&json!("Stopped service"), &Value::Null)
+    );
+    watcher.abort();
+
+    let one = format!("{schedules}/{}", idle["id"]);
+    assert_eq!(admin.delete(&one).await, StatusCode::NO_CONTENT);
+    assert_eq!(admin.delete(&one).await, StatusCode::NOT_FOUND);
+    remove(&admin, &uri).await;
 }
 
 /// Runs a command in a service's container and returns what it printed.

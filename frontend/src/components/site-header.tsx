@@ -1,7 +1,7 @@
 "use client"
 
 import {
-  Clock01Icon,
+  Activity01Icon,
   CloudServerIcon,
   DashboardSquare01Icon,
 } from "@hugeicons/core-free-icons"
@@ -17,7 +17,12 @@ import { cn } from "@/lib/utils"
 const LINKS = [
   { href: "/", label: "Services", icon: DashboardSquare01Icon },
   { href: "/nodes", label: "Nodes", icon: CloudServerIcon },
-  { href: "/activity", label: "Activity", icon: Clock01Icon, adminOnly: true },
+  {
+    href: "/activity",
+    label: "Activity",
+    icon: Activity01Icon,
+    adminOnly: true,
+  },
 ]
 
 export function SiteHeader({ user }: { user?: Profile }) {

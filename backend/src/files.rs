@@ -104,6 +104,17 @@ fn explain(error: Error) -> ApiError {
     }
 }
 
+/// Makes text safe to use in an address or a header.
+pub fn encode(text: &str) -> String {
+    let encode = |byte| match byte {
+        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
+            char::from(byte).to_string()
+        }
+        _ => format!("%{byte:02X}"),
+    };
+    text.bytes().map(encode).collect()
+}
+
 /// Turns a general failure into a more helpful message.
 fn explain_or(message: &'static str) -> impl Fn(Error) -> ApiError {
     move |error| match &error {
@@ -357,21 +368,12 @@ pub async fn download(
     let file = files.sftp.open(&path).await.map_err(explain)?;
     log.write("Downloaded", &files.target(&path)).await;
     let name = path.rsplit('/').next().unwrap_or_default();
-    let encoded: String = name
-        .bytes()
-        .map(|byte| match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
-                char::from(byte).to_string()
-            }
-            _ => format!("%{byte:02X}"),
-        })
-        .collect();
     // The connection has to stay open as long as the file is being read.
     let content = ReaderStream::with_capacity(file, 256 * 1024).map(move |chunk| {
         let _open = &files;
         chunk
     });
-    let disposition = format!("attachment; filename*=UTF-8''{encoded}");
+    let disposition = format!("attachment; filename*=UTF-8''{}", encode(name));
     let mut response = Body::from_stream(content).into_response();
     let headers = response.headers_mut();
     // Never shown as a page, because it could be anything.

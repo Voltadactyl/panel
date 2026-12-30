@@ -310,6 +310,22 @@ pub async fn locate(state: &AppState, id: i64) -> Result<(Docker, String), ApiEr
     Ok((state.nodes.docker(row.node_id).await?, row.container))
 }
 
+/// Whether a service's container runs right now.
+pub async fn is_up(state: &AppState, id: i64) -> Result<bool, ApiError> {
+    let (docker, container) = locate(state, id).await?;
+    let found = docker::inspect(&docker, &container)
+        .await
+        .map_err(ApiError::internal)?;
+    let running = found.and_then(|found| found.state?.running);
+    Ok(running == Some(true))
+}
+
+/// Checks that a service can get this command, without sending it.
+pub async fn takes_command(state: &AppState, id: i64, command: &str) -> Result<(), ApiError> {
+    let row = find(state, id).await?;
+    check_command(&row.template, command).map(drop)
+}
+
 /// Where the files of a service are.
 pub struct Place {
     pub docker: Docker,
@@ -1388,6 +1404,12 @@ pub async fn remove(
 #[derive(Deserialize)]
 pub struct Command {
     command: String,
+}
+
+impl Command {
+    pub fn new(command: String) -> Self {
+        Self { command }
+    }
 }
 
 #[derive(Serialize)]

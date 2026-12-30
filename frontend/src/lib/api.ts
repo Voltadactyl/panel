@@ -113,6 +113,18 @@ export type Databases = {
   hosts: { id: number; name: string }[]
 }
 
+/** Something the panel does with a service at certain times. */
+export type Schedule = {
+  id: number
+  cron: string
+  timezone: string
+  action: "start" | "stop" | "restart" | "command"
+  /** What to send, for the action "command". */
+  command: string | null
+  last_run_at: number | null
+  last_error: string | null
+}
+
 /** A folder of a service. */
 export type Folder = {
   path: string

@@ -4,6 +4,7 @@ import { refresh } from "next/cache"
 import { redirect } from "next/navigation"
 
 import { api, type Folder, type Result } from "@/lib/api"
+import { toCron } from "@/lib/schedule"
 import { authedApi, endSession, saveSession, serverName } from "@/lib/session"
 
 export type FormState = {
@@ -252,6 +253,29 @@ export async function sendCommand(
     { method: "POST", body: { command } }
   )
   return result.ok ? { answer: result.data.text } : { error: result.error }
+}
+
+export async function addSchedule(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const values = read(form)
+  const body = {
+    cron: toCron(values),
+    timezone: values.timezone,
+    action: values.action,
+    command: values.command,
+  }
+  const path = `/services/${Number(id)}/schedules`
+  return finish(await authedApi(path, { method: "POST", body }), values)
+}
+
+export async function removeSchedule(
+  id: number,
+  schedule: number
+): Promise<FormState> {
+  const path = `/services/${Number(id)}/schedules/${Number(schedule)}`
+  return finish(await authedApi(path, { method: "DELETE" }))
 }
 
 /** Changes a service's files. The page asks for the new list by itself. */

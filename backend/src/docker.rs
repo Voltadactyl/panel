@@ -154,7 +154,7 @@ pub async fn stop(docker: &Docker, container: &str) -> Result<(), Error> {
 }
 
 /// Finds a container, bringing it back first if replacing it was cut short.
-async fn inspect(
+pub async fn inspect(
     docker: &Docker,
     container: &str,
 ) -> Result<Option<ContainerInspectResponse>, Error> {

@@ -11,6 +11,7 @@ mod files;
 mod github;
 mod mail;
 mod nodes;
+mod schedules;
 mod server;
 mod services;
 mod sftp;
@@ -77,6 +78,11 @@ pub async fn watch_github(state: AppState) {
 /// Stops services that use too much disk space. Runs until the panel stops.
 pub async fn watch_disks(state: AppState) {
     services::limit_disks(state).await;
+}
+
+/// Does what people scheduled. Runs until the panel stops.
+pub async fn watch_schedules(state: AppState) {
+    schedules::keep_running(state).await;
 }
 
 /// Serves files over SFTP. Runs until the panel stops.
@@ -168,6 +174,14 @@ pub fn router(state: AppState) -> Router {
             get(files::download)
                 .post(files::upload)
                 .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/services/{id}/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route(
+            "/api/services/{id}/schedules/{schedule}",
+            delete(schedules::remove),
         )
         .route("/api/services/{id}/command", post(services::command))
         .route("/api/services/{id}/move", post(services::move_to))
