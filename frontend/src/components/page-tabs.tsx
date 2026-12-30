@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  Activity01Icon,
   Clock01Icon,
   CloudServerIcon,
   ComputerTerminal01Icon,
@@ -31,6 +32,7 @@ const SERVICE_TABS = [
 const ADMIN_TABS = [
   { path: "", label: "General", icon: SecurityCheckIcon },
   { path: "/nodes", label: "Nodes", icon: CloudServerIcon },
+  { path: "/activity", label: "Activity", icon: Activity01Icon },
 ]
 
 /** The parts of the open service or of the admin panel, right below the main navigation. */

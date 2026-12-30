@@ -1,9 +1,6 @@
 "use client"
 
-import {
-  Activity01Icon,
-  DashboardSquare01Icon,
-} from "@hugeicons/core-free-icons"
+import { DashboardSquare01Icon } from "@hugeicons/core-free-icons"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { Suspense } from "react"
@@ -13,22 +10,10 @@ import { ProfileMenu, type Profile } from "@/components/profile-menu"
 import { APP_ICON_URL } from "@/lib/brand"
 import { cn } from "@/lib/utils"
 
-const LINKS = [
-  { href: "/", label: "Services", icon: DashboardSquare01Icon },
-  {
-    href: "/activity",
-    label: "Activity",
-    icon: Activity01Icon,
-    adminOnly: true,
-  },
-]
-
 export function SiteHeader({ user }: { user?: Profile }) {
-  const isAdmin = !!user?.is_admin
-
   return (
     <header className="bg-ink text-bone">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-6 px-5 sm:h-18 sm:flex-nowrap sm:px-8">
+      <div className="mx-auto flex h-16 max-w-5xl items-center gap-x-2 px-5 sm:h-18 sm:gap-x-6 sm:px-8">
         <Link
           href="/"
           className="mr-auto flex items-center gap-2 rounded-sm py-2 sm:py-0 outline-none focus-visible:ring-3 focus-visible:ring-bone"
@@ -43,13 +28,10 @@ export function SiteHeader({ user }: { user?: Profile }) {
           />
           <span className="wordmark text-lg sm:text-xl">Voltadactyl</span>
         </Link>
-        <nav
-          aria-label="Main"
-          className="order-last -mx-3 flex h-12 basis-full items-stretch gap-1 sm:order-none sm:mx-0 sm:h-full sm:basis-auto"
-        >
+        <nav aria-label="Main" className="flex h-full items-stretch">
           {/* The path isn't known yet while pages with an id are prerendered. */}
-          <Suspense fallback={<NavLinks isAdmin={isAdmin} />}>
-            <CurrentNavLinks isAdmin={isAdmin} />
+          <Suspense fallback={<ServicesLink />}>
+            <CurrentServicesLink />
           </Suspense>
         </nav>
         <ProfileMenu user={user} />
@@ -58,35 +40,27 @@ export function SiteHeader({ user }: { user?: Profile }) {
   )
 }
 
-function CurrentNavLinks({ isAdmin }: { isAdmin: boolean }) {
-  return <NavLinks isAdmin={isAdmin} pathname={usePathname()} />
+function CurrentServicesLink() {
+  const pathname = usePathname()
+  return (
+    <ServicesLink
+      current={pathname === "/" || pathname.startsWith("/services/")}
+    />
+  )
 }
 
-function NavLinks({
-  isAdmin,
-  pathname,
-}: {
-  isAdmin: boolean
-  pathname?: string
-}) {
-  return LINKS.filter((link) => isAdmin || !link.adminOnly).map(
-    ({ href, label, icon }) => {
-      const section = href === "/" ? "/services" : href
-      const current = pathname === href || pathname?.startsWith(`${section}/`)
-      return (
-        <Link
-          key={href}
-          href={href}
-          aria-current={current ? "page" : undefined}
-          className={cn(
-            "flex items-center gap-2 border-y-4 border-transparent px-3 text-sm font-medium text-bone/75 outline-none hover:text-bone focus-visible:ring-3 focus-visible:ring-bone focus-visible:ring-inset",
-            current && "border-b-[#f0673b] text-bone"
-          )}
-        >
-          <Icon icon={icon} className="size-5" />
-          {label}
-        </Link>
-      )
-    }
+function ServicesLink({ current = false }: { current?: boolean }) {
+  return (
+    <Link
+      href="/"
+      aria-current={current ? "page" : undefined}
+      className={cn(
+        "flex items-center gap-2 border-y-4 border-transparent px-3 text-sm font-medium text-bone/75 outline-none hover:text-bone focus-visible:ring-3 focus-visible:ring-bone focus-visible:ring-inset",
+        current && "border-b-[#f0673b] text-bone"
+      )}
+    >
+      <Icon icon={DashboardSquare01Icon} className="hidden size-5 sm:block" />
+      Services
+    </Link>
   )
 }

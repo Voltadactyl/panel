@@ -65,7 +65,7 @@ The panel controls Docker through `/var/run/docker.sock`, so **an admin account 
 
 ## Activity
 
-Admins can see who did what in the last 90 days under **Activity**, including what the panel did by itself, such as deploying a new commit.
+Admins can see who did what in the last 90 days under **Admin**, **Activity**, including what the panel did by itself, such as deploying a new commit.
 
 ## API
 

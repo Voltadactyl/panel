@@ -63,7 +63,7 @@ async function Entries({ searchParams }: Props) {
                   <span className="text-muted-foreground">The panel</span>
                 )}
               </TableCell>
-              <TableCell className="pr-0 whitespace-normal break-words">
+              <TableCell className="pr-0 whitespace-normal wrap-anywhere">
                 {action} <span className="font-semibold">{target}</span>
               </TableCell>
             </TableRow>
@@ -72,13 +72,13 @@ async function Entries({ searchParams }: Props) {
       </Table>
       <nav aria-label="Pages" className="mt-6 flex gap-6 font-medium">
         {query && (
-          <Link href="/activity" className="underline underline-offset-4">
+          <Link href="/admin/activity" className="underline underline-offset-4">
             Newest
           </Link>
         )}
         {has_more && (
           <Link
-            href={`/activity?before=${entries[entries.length - 1].id}`}
+            href={`/admin/activity?before=${entries[entries.length - 1].id}`}
             className="underline underline-offset-4"
           >
             Older
