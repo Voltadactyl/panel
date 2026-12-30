@@ -22,6 +22,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["disk", "s
 time = { version = "0.3", features = ["parsing"] }
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "process", "time", "io-util", "fs"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
+tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["trace"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
@@ -30,4 +31,3 @@ tracing-subscriber = "0.3.24"
 http-body-util = "0.1.5"
 tokio = { version = "1.55.1", features = ["io-util", "net", "sync"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
-tower = { version = "0.5.3", features = ["util"] }

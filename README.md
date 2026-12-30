@@ -95,6 +95,12 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 
 Send JSON with `Content-Type: application/json`. Errors come back as `{"error": "..."}`.
 
+### AI assistants
+
+Assistants that support MCP can manage services through `https://panel.example.com/api/mcp` (Streamable HTTP), with an API key in the header `Authorization: Bearer volta_...`. Assistants that can only log in with OAuth don't work yet.
+
+They can add, start, stop and restart services, send commands, read logs, change files and manage schedules. They can't remove services, and passwords in a service's settings are hidden, but they can read any file of a service. Use a read-only key if an assistant should only look.
+
 ## Nodes
 
 Nodes are the servers your services run on. The panel's own server is the first one. To add another, open **Nodes**, choose **Add node** and follow the steps. The other server needs Docker and SSH, and the panel has to be able to reach its SSH port.

@@ -1330,6 +1330,104 @@ async fn schedules_run_by_themselves(db: PgPool) {
     remove(&admin, &uri).await;
 }
 
+#[sqlx::test]
+async fn assistants_manage_services_over_mcp(db: PgPool) {
+    let admin = Client::admin(db).await;
+    let key = async |read_only: bool| {
+        let new = json!({ "name": "assistant", "read_only": read_only });
+        let (_, body) = admin.post("/api/keys", new).await;
+        let token = Some(body["key"].as_str().unwrap().to_owned());
+        Client {
+            api: admin.api.clone(),
+            token,
+        }
+    };
+    let (writer, reader) = (key(false).await, key(true).await);
+    let ask = async |client: &Client, method: &str, params: Value| {
+        let message = json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params });
+        let (status, body) = client.post("/api/mcp", message).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["id"], 7);
+        body
+    };
+    // Returns the text, and whether it's an error.
+    let call = async |client: &Client, name: &str, arguments: Value| {
+        let params = json!({ "name": name, "arguments": arguments });
+        let body = ask(client, "tools/call", params).await;
+        let text = body["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (text, body["result"]["isError"].as_bool().unwrap())
+    };
+
+    let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {} });
+    let started = ask(&writer, "initialize", hello).await;
+    assert_eq!(started["result"]["protocolVersion"], "2025-06-18");
+    let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    assert_eq!(
+        writer.post("/api/mcp", ready.clone()).await.0,
+        StatusCode::ACCEPTED
+    );
+    // Someone's login doesn't work here, only a key.
+    assert_eq!(
+        admin.post("/api/mcp", ready.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        writer.get("/api/mcp").await.0,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    let unknown = ask(&writer, "resources/list", json!({})).await;
+    assert_eq!(unknown["error"]["code"], -32601);
+    let all = ask(&writer, "tools/list", json!({})).await;
+    let some = ask(&reader, "tools/list", json!({})).await;
+    let count = |body: &Value| body["result"]["tools"].as_array().unwrap().len();
+    assert!(count(&some) > 5 && count(&all) > count(&some));
+
+    let new = json!({ "name": "cache", "template": "valkey" });
+    let (text, is_error) = call(&reader, "add_service", new.clone()).await;
+    assert!(is_error && text.contains("can't change"), "{text}");
+    let (text, is_error) = call(&writer, "add_service", new).await;
+    assert!(!is_error, "{text}");
+    let (_, list) = admin.get("/api/services").await;
+    let id = list[0]["id"].clone();
+    let uri = format!("/api/services/{id}");
+    wait_until_ready(&admin, &uri).await;
+
+    // The password never reaches the assistant.
+    let (_, full) = admin.get(&uri).await;
+    let details = full["connection"].as_array().unwrap().iter();
+    let secrets = details.filter(|detail| detail["secret"] == true);
+    let secrets: Vec<_> = secrets
+        .map(|detail| detail["value"].as_str().unwrap())
+        .collect();
+    assert!(!secrets.is_empty());
+    let (shown, _) = call(&reader, "get_service", json!({ "service_id": id })).await;
+    assert!(shown.contains("cache") && secrets.iter().all(|&secret| !shown.contains(secret)));
+
+    let (logs, _) = call(&reader, "get_logs", json!({ "service_id": id, "lines": 2 })).await;
+    assert!((1..=2).contains(&logs.lines().count()), "{logs}");
+    let file = json!({ "service_id": id, "path": "/data/a & b.txt", "text": "hello" });
+    let (text, is_error) = call(&writer, "write_file", file.clone()).await;
+    assert!(!is_error, "{text}");
+    assert_eq!(
+        call(&reader, "read_file", file).await,
+        ("hello".into(), false)
+    );
+    let missing = call(&writer, "get_service", json!({ "service_id": 999 })).await;
+    assert_eq!(missing, ("This service no longer exists.".into(), true));
+    let (_, is_error) = call(&writer, "get_service", json!({ "service_id": "1/../2" })).await;
+    assert!(is_error);
+    // The log says it was done with the key.
+    let (_, activity) = admin.get("/api/activity").await;
+    assert_eq!(
+        activity["entries"][0]["username"],
+        "admin (API key assistant)"
+    );
+    remove(&admin, &uri).await;
+}
+
 /// Runs a command in a service's container and returns what it printed.
 async fn run_in(db: &PgPool, id: &Value, command: &str) -> String {
     let container: String = sqlx::query_scalar("SELECT container FROM services WHERE id = $1")

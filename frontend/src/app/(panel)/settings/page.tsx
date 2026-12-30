@@ -7,11 +7,12 @@ import { NameFields } from "@/components/account-fields"
 import { ActionForm, Field } from "@/components/action-form"
 import { ApiKeys } from "@/components/api-keys"
 import { ConfirmEmail } from "@/components/confirm-email"
+import { Copyable } from "@/components/copyable"
 import { EmailForm } from "@/components/email-form"
 import { LoadError } from "@/components/load-error"
 import { Section } from "@/components/section"
 import type { ApiKey, Confirmation } from "@/lib/api"
-import { authedApi, getSession } from "@/lib/session"
+import { authedApi, getSession, panelUrl } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Settings" }
 
@@ -121,6 +122,20 @@ async function Settings() {
           description="Let other programs, such as a billing system, manage services and nodes. They can't change accounts or panel settings."
         >
           <ApiKeys keys={keys.data} />
+          <div className="mt-10">
+            <h3 className="font-semibold">AI assistants</h3>
+            <p className="mt-1 mb-3 text-sm text-muted-foreground">
+              An assistant that supports MCP can manage services with this
+              address and an API key as its bearer token.
+            </p>
+            <dl className="border-t">
+              <Copyable
+                label="MCP address"
+                value={`${await panelUrl()}/api/mcp`}
+                secret={false}
+              />
+            </dl>
+          </div>
         </Section>
       )}
     </>

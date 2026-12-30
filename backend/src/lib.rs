@@ -10,6 +10,7 @@ mod error;
 mod files;
 mod github;
 mod mail;
+mod mcp;
 mod nodes;
 mod schedules;
 mod server;
@@ -109,7 +110,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout))
         // Checks its own single-use ticket, because browsers can't send a login token here.
-        .route("/api/terminal", get(terminal::open));
+        .route("/api/terminal", get(terminal::open))
+        // Checks the API key itself, because read-only keys can also use it.
+        .route("/api/mcp", post(mcp::answer));
 
     // What an admin has to do in person, because an API key isn't enough.
     let in_person = Router::new()

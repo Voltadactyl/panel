@@ -39,6 +39,13 @@ export async function endSession() {
   ;(await cookies()).delete(SESSION_COOKIE)
 }
 
+/** The address this panel was opened with. */
+export async function panelUrl() {
+  const sent = await headers()
+  const protocol = sent.get("x-forwarded-proto") === "https" ? "https" : "http"
+  return `${protocol}://${sent.get("host") ?? "localhost"}`
+}
+
 /** The name this panel was opened with, which also leads to the server's other ports. */
 export async function serverName() {
   const host = (await headers()).get("host") ?? "localhost"

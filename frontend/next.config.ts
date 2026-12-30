@@ -11,6 +11,11 @@ const nextConfig: NextConfig = {
       source: "/terminal",
       destination: `${process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"}/api/terminal`,
     },
+    // Checks for an API key itself, and tells assistants if theirs doesn't work.
+    {
+      source: "/api/mcp",
+      destination: `${process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"}/api/mcp`,
+    },
     // Lets other programs use the backend, but only with an API key.
     {
       source: "/api/:path*",
