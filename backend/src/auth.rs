@@ -97,6 +97,9 @@ pub struct CurrentUser {
     /// Whether it also needs a code to log in.
     #[sqlx(default)]
     pub two_factor: bool,
+    /// Changes with their profile picture. Nothing if they have none.
+    #[sqlx(default)]
+    pub picture: Option<String>,
     /// The API key it uses, instead of being logged in.
     #[serde(skip)]
     #[sqlx(skip)]
@@ -214,7 +217,8 @@ async fn find_user(db: &PgPool, headers: &HeaderMap) -> Result<Option<CurrentUse
     let user = sqlx::query_as(
         "SELECT users.id, username, first_name, last_name, email, email_confirmed,
                 must_confirm_email, is_admin,
-                EXISTS (SELECT 1 FROM two_factor WHERE user_id = users.id AND enabled) AS two_factor
+                EXISTS (SELECT 1 FROM two_factor WHERE user_id = users.id AND enabled) AS two_factor,
+                (SELECT version FROM pictures WHERE user_id = users.id) AS picture
          FROM sessions
          JOIN users ON users.id = sessions.user_id
          WHERE sessions.token_hash = $1 AND sessions.expires_at > now()",

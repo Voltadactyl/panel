@@ -5,10 +5,10 @@ import {
   Logout01Icon,
   SecurityCheckIcon,
   Settings01Icon,
-  UserCircleIcon,
 } from "@hugeicons/core-free-icons"
 import Link from "next/link"
 
+import { Avatar } from "@/components/avatar"
 import { Icon } from "@/components/icon"
 import { leave } from "@/components/log-out-button"
 import {
@@ -21,7 +21,7 @@ import type { Person } from "@/lib/api"
 
 export type Profile = Pick<
   Person,
-  "username" | "first_name" | "last_name" | "is_admin"
+  "id" | "picture" | "username" | "first_name" | "last_name" | "is_admin"
 >
 
 const ITEM = "cursor-pointer gap-2.5 px-3 py-2"
@@ -34,7 +34,7 @@ export function ProfileMenu({ user }: { user?: Profile }) {
         aria-label="Profile"
         className="flex items-center gap-1.5 rounded-sm py-1.5 text-sm font-medium outline-none hover:text-white focus-visible:ring-3 focus-visible:ring-bone"
       >
-        <Icon icon={UserCircleIcon} className="size-8" />
+        <Avatar id={user?.id} picture={user?.picture} />
         <span className="hidden sm:inline">{user?.first_name}</span>
         <Icon icon={ArrowDown01Icon} className="size-4" />
       </DropdownMenuTrigger>

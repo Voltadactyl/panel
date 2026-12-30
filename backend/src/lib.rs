@@ -23,6 +23,7 @@ mod mcp;
 mod members;
 mod nodes;
 mod password_reset;
+mod pictures;
 mod players;
 mod properties;
 mod recipes;
@@ -338,6 +339,11 @@ pub fn router(state: AppState) -> Router {
     let account = Router::new()
         .route("/api/account/profile", put(account::set_profile))
         .route("/api/account/password", put(account::set_password))
+        .route(
+            "/api/account/picture",
+            put(pictures::set).delete(pictures::remove),
+        )
+        .route("/api/users/{id}/picture", get(pictures::show))
         .route(
             "/api/account/two-factor",
             post(two_factor::start)

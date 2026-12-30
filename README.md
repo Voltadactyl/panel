@@ -43,7 +43,7 @@ Do this right after deploying, because until then anyone who opens the panel can
 
 ## Passwords and two-factor login
 
-Turn on two-factor login under **Settings** to also need a code from an authenticator app, on the panel and for SFTP. Do this at least for admin accounts.
+Turn on two-factor login under **Settings**, **Security** to also need a code from an authenticator app, on the panel and for SFTP. Do this at least for admin accounts.
 
 People who forget their password can get a code by email. An admin can also make one, or turn off someone's two-factor login, with **Login help** under **Admin**. If no admin can log in anymore, run this in the panel's container. It shows a new password and turns off two-factor login for that account.
 
@@ -92,7 +92,7 @@ Under **Admin** you can give the panel your own name and logo, and protect login
 
 ## API
 
-Admins can add API keys under **Settings**, so that other programs can manage services and nodes. Keys can't be used for accounts, panel settings or the shell.
+Admins can add API keys under **Settings**, **API keys**, so that other programs can manage services and nodes. Keys can't be used for accounts, panel settings or the shell.
 
 ```bash
 curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."

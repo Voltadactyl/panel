@@ -14,11 +14,13 @@ import {
 import { ActionButton } from "@/components/action-button"
 import { ActionForm, Field } from "@/components/action-form"
 import { AddAccountDialog } from "@/components/add-account-dialog"
+import { Avatar } from "@/components/avatar"
 import { CaptchaSettings } from "@/components/captcha-settings"
 import { LoadError } from "@/components/load-error"
 import { LoginHelp } from "@/components/login-help"
 import { LogoForm } from "@/components/logo-form"
 import { RemoveButton } from "@/components/remove-button"
+import { ScrollToHash } from "@/components/scroll-to-hash"
 import { Section } from "@/components/section"
 import { SmtpFields } from "@/components/smtp-fields"
 import {
@@ -61,7 +63,9 @@ async function AdminPanel() {
   return (
     <>
       <div className="mb-4 flex items-center justify-between gap-4">
-        <h2 className="text-xl font-bold">Accounts</h2>
+        <h2 id="accounts" className="text-xl font-bold">
+          Accounts
+        </h2>
         <AddAccountDialog />
       </div>
       <Accounts accounts={accounts.data} currentId={session.data.user?.id} />
@@ -71,6 +75,7 @@ async function AdminPanel() {
         <CaptchaSection captcha={session.data.captcha} />
         <EmailSection smtp={settings.data.smtp} />
       </div>
+      <ScrollToHash />
     </>
   )
 }
@@ -98,19 +103,29 @@ function Accounts({
         {accounts.map((account) => (
           <TableRow key={account.id} className="hover:bg-transparent">
             <TableCell className="py-3 pl-0 whitespace-normal break-words">
-              <span className="font-semibold">
-                {`${account.first_name} ${account.last_name}`.trim() ||
-                  account.username}
-              </span>
-              {account.id === currentId && (
-                <span className="text-muted-foreground"> (you)</span>
-              )}
-              <span className="block text-sm break-all text-muted-foreground">
-                {account.username}
-              </span>
-              <span className="block text-sm break-all text-muted-foreground sm:hidden">
-                {account.email}
-              </span>
+              <div className="flex items-center gap-3">
+                <Avatar
+                  id={account.id}
+                  picture={account.picture}
+                  className="size-10"
+                />
+                <div className="min-w-0">
+                  {" "}
+                  <span className="font-semibold">
+                    {`${account.first_name} ${account.last_name}`.trim() ||
+                      account.username}
+                  </span>
+                  {account.id === currentId && (
+                    <span className="text-muted-foreground"> (you)</span>
+                  )}
+                  <span className="block text-sm break-all text-muted-foreground">
+                    {account.username}
+                  </span>
+                  <span className="block text-sm break-all text-muted-foreground sm:hidden">
+                    {account.email}
+                  </span>
+                </div>
+              </div>{" "}
             </TableCell>
             <TableCell className="hidden whitespace-normal break-all sm:table-cell">
               {account.email ?? "None"}
@@ -160,6 +175,7 @@ function Accounts({
 function BrandSection(brand: Brand) {
   return (
     <Section
+      id="brand"
       title="Name and logo"
       description="What people see at the top of the panel, on the login page and in the browser's tab."
     >
@@ -201,6 +217,7 @@ function BrandSection(brand: Brand) {
 function CaptchaSection({ captcha }: { captcha: Captcha | null }) {
   return (
     <Section
+      id="captcha"
       title="Captcha"
       description="Keeps bots from guessing passwords and signing up. Get the keys for free from one of these providers."
     >
@@ -218,6 +235,7 @@ function CaptchaSection({ captcha }: { captcha: Captcha | null }) {
 function SignupSection({ signup_enabled, smtp }: PanelSettings) {
   return (
     <Section
+      id="signup"
       title="Sign-up"
       description="Lets anyone who can open this panel create a member account. They have to confirm their email first."
     >
@@ -241,6 +259,7 @@ function SignupSection({ signup_enabled, smtp }: PanelSettings) {
 function EmailSection({ smtp }: Pick<PanelSettings, "smtp">) {
   return (
     <Section
+      id="smtp"
       title="Email"
       description="The mail server the panel uses to send confirmation codes. Your email provider lists these as its SMTP settings."
     >

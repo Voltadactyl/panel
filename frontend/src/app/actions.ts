@@ -601,6 +601,16 @@ export async function saveProfile(form: FormData): Promise<FormState> {
   )
 }
 
+export async function savePicture(form: FormData): Promise<FormState> {
+  const body = form.get("picture")
+  if (!(body instanceof File) || !body.size) return failed("Pick an image.")
+  return finish(await authedApi("/account/picture", { method: "PUT", body }))
+}
+
+export async function removePicture(): Promise<FormState> {
+  return finish(await authedApi("/account/picture", { method: "DELETE" }))
+}
+
 export async function saveEmail(form: FormData): Promise<FormState> {
   const body = read(form)
   return finish(

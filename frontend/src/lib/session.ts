@@ -25,6 +25,18 @@ export const getSession = cache(async () =>
   api<SessionStatus>("/session", { token: await token() })
 )
 
+/** The logged-in account's session, or sends the visitor to the page they need first. */
+export async function getOwnSession(): Promise<
+  Result<SessionStatus & { user: NonNullable<SessionStatus["user"]> }>
+> {
+  const session = await getSession()
+  if (!session.ok) return session
+  const { user } = session.data
+  if (!user) redirect("/login")
+  if (user.must_confirm_email) redirect("/confirm")
+  return { ok: true, data: { ...session.data, user } }
+}
+
 async function saveCookie(name: string, value: string, seconds: number) {
   const https = (await headers()).get("x-forwarded-proto") === "https"
   ;(await cookies()).set(name, value, {

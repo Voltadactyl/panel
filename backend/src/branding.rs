@@ -42,33 +42,38 @@ pub async fn name(db: &PgPool) -> Result<String, sqlx::Error> {
 pub async fn logo(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     const NONE: ApiError = ApiError::NotFound("This panel uses the normal logo.");
     let version = load(&state.db).await?.logo.ok_or(NONE)?;
-    let tag = format!("\"{version}\"");
-    let caching = [
-        (header::ETAG, tag.clone()),
-        // Asks each time whether it changed.
-        (header::CACHE_CONTROL, "no-cache".into()),
-    ];
-    if headers
-        .get(header::IF_NONE_MATCH)
-        .is_some_and(|known| known.as_bytes() == tag.as_bytes())
-    {
-        return Ok((StatusCode::NOT_MODIFIED, caching).into_response());
-    }
     let found: Option<(Vec<u8>, String)> =
         sqlx::query_as("SELECT logo, logo_type FROM settings WHERE logo IS NOT NULL")
             .fetch_optional(&state.db)
             .await?;
     let (image, kind) = found.ok_or(NONE)?;
+    Ok(answer_with(&headers, &version, kind, image))
+}
+
+/// Sends an image, unless the browser already has this version.
+pub fn answer_with(headers: &HeaderMap, version: &str, kind: String, image: Vec<u8>) -> Response {
+    let tag = format!("\"{version}\"");
+    let caching = [
+        (header::ETAG, tag.clone()),
+        // Asks each time whether it changed.
+        (header::CACHE_CONTROL, "private, no-cache".into()),
+    ];
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|known| known.as_bytes() == tag.as_bytes())
+    {
+        return (StatusCode::NOT_MODIFIED, caching).into_response();
+    }
     let safety = [
         (header::CONTENT_TYPE, kind),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
     ];
-    Ok((caching, safety, image).into_response())
+    (caching, safety, image).into_response()
 }
 
 /// Goes by what's in the file, because its name could say anything. SVG isn't here, because
 /// those can hold scripts.
-fn image_type(image: &[u8]) -> Option<&'static str> {
+pub fn image_type(image: &[u8]) -> Option<&'static str> {
     match image {
         [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
         [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),

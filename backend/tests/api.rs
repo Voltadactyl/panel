@@ -2602,6 +2602,46 @@ async fn the_logo_and_name_can_be_changed(db: PgPool) {
     assert_eq!(visitor.get(logo).await.0, StatusCode::NOT_FOUND);
 }
 
+#[sqlx::test]
+async fn people_choose_their_own_picture(db: PgPool) {
+    let admin = Client::admin(db).await;
+    admin.post("/api/users", account("sam")).await;
+    let sam = admin.login("sam").await;
+    let (_, session) = sam.get("/api/session").await;
+    assert_eq!(session["user"]["picture"], Value::Null);
+    let (id, own) = (&session["user"]["id"], "/api/account/picture");
+    let picture = format!("/api/users/{id}/picture");
+    assert_eq!(sam.get(&picture).await.0, StatusCode::NOT_FOUND);
+    for wrong in [b"<svg/>".to_vec(), vec![0x89; 600_000]] {
+        let (status, _) = content(&sam, Method::PUT, own, wrong).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    for text in ["one", "two"] {
+        let image = [b"\x89PNG\r\n\x1a\n", text.as_bytes()].concat();
+        let (status, _) = content(&sam, Method::PUT, own, image.clone()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        for client in [&sam, &admin] {
+            let (_, shown) = content(client, Method::GET, &picture, Vec::new()).await;
+            assert_eq!(shown, image);
+        }
+    }
+    let (_, users) = admin.get("/api/users").await;
+    assert!(users[1]["picture"].is_string() && users[0]["picture"].is_null());
+
+    // Members don't see who else is here.
+    let (_, session) = admin.get("/api/session").await;
+    let others = format!("/api/users/{}/picture", session["user"]["id"]);
+    content(&admin, Method::PUT, own, b"\x89PNG\r\n\x1a\n".to_vec()).await;
+    assert_eq!(sam.get(&others).await.0, StatusCode::NOT_FOUND);
+    let visitor = Client {
+        api: admin.api.clone(),
+        token: None,
+    };
+    assert_eq!(visitor.get(&picture).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(sam.delete(own).await, StatusCode::NO_CONTENT);
+    assert_eq!(admin.get(&picture).await.0, StatusCode::NOT_FOUND);
+}
+
 const JAR: &[u8] = b"PK\x03\x04 a jar";
 
 /// A small Modrinth and SpigotMC. "plugin" needs "library", and "broken" has another hash.

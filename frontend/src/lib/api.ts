@@ -320,6 +320,8 @@ export type Person = {
   is_admin: boolean
   /** Whether it also needs a code to log in. */
   two_factor: boolean
+  /** Changes with their profile picture. Nothing if they have none. */
+  picture: string | null
 }
 
 export type Account = Person & { created_at: number }
@@ -338,6 +340,8 @@ export type Member = {
   first_name: string
   last_name: string
   permissions: Permission[]
+  /** Changes with their profile picture. Nothing if they have none. */
+  picture: string | null
 }
 
 export type Backup = {

@@ -1,5 +1,6 @@
 import { removeMember, saveMember } from "@/app/actions"
 import { ActionForm, Choice, Field } from "@/components/action-form"
+import { Avatar } from "@/components/avatar"
 import { RemoveButton } from "@/components/remove-button"
 import type { Member } from "@/lib/api"
 import { PERMISSIONS } from "@/lib/permissions"
@@ -18,14 +19,21 @@ export function Members({ id, members }: { id: number; members: Member[] }) {
           {members.map((member) => (
             <li key={member.user_id} className="border-b py-3">
               <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="font-semibold break-words">
-                    {`${member.first_name} ${member.last_name}`.trim() ||
-                      member.username}
-                  </p>
-                  <p className="text-sm break-words text-muted-foreground">
-                    {member.username}
-                  </p>
+                <div className="flex min-w-0 items-center gap-3">
+                  <Avatar
+                    id={member.user_id}
+                    picture={member.picture}
+                    className="size-10"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-semibold break-words">
+                      {`${member.first_name} ${member.last_name}`.trim() ||
+                        member.username}
+                    </p>
+                    <p className="text-sm break-words text-muted-foreground">
+                      {member.username}
+                    </p>
+                  </div>
                 </div>
                 <RemoveButton
                   name={member.username}

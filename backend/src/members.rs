@@ -113,6 +113,8 @@ pub struct Member {
     first_name: String,
     last_name: String,
     permissions: Vec<String>,
+    /// Changes with their profile picture. Nothing if they have none.
+    picture: Option<String>,
 }
 
 pub async fn list(
@@ -120,7 +122,8 @@ pub async fn list(
     Path(id): Path<i64>,
 ) -> Result<Json<Vec<Member>>, ApiError> {
     let members = sqlx::query_as(
-        "SELECT user_id, username, first_name, last_name, permissions
+        "SELECT user_id, username, first_name, last_name, permissions,
+                (SELECT version FROM pictures WHERE user_id = users.id) AS picture
          FROM members JOIN users ON users.id = user_id
          WHERE service_id = $1 ORDER BY username",
     )

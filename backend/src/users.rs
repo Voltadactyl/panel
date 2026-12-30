@@ -19,6 +19,7 @@ use crate::{
 
 const COLUMNS: &str = "id, username, first_name, last_name, email, email_confirmed, is_admin, \
      EXISTS (SELECT 1 FROM two_factor WHERE user_id = users.id AND enabled) AS two_factor, \
+     (SELECT version FROM pictures WHERE user_id = users.id) AS picture, \
      extract(epoch FROM created_at)::bigint AS created_at";
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -31,6 +32,8 @@ pub struct User {
     email_confirmed: bool,
     is_admin: bool,
     two_factor: bool,
+    /// Changes with their profile picture. Nothing if they have none.
+    picture: Option<String>,
     /// Unix timestamp in seconds.
     created_at: i64,
 }

@@ -14,8 +14,12 @@ import {
   Globe02Icon,
   HardDriveIcon,
   PuzzleIcon,
+  Key01Icon,
+  LockPasswordIcon,
+  Mail01Icon,
   SecurityCheckIcon,
   Settings02Icon,
+  UserCircleIcon,
   UserMultipleIcon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
@@ -92,6 +96,13 @@ const ADMIN_TABS: Tab[] = [
   { path: "/activity", label: "Activity", icon: Activity01Icon },
 ]
 
+const SETTINGS_TABS: Tab[] = [
+  { path: "", label: "Profile", icon: UserCircleIcon },
+  { path: "/email", label: "Email", icon: Mail01Icon },
+  { path: "/security", label: "Security", icon: LockPasswordIcon },
+  { path: "/api-keys", label: "API keys", icon: Key01Icon, need: "admin" },
+]
+
 /** The parts of the open service that someone can use, right below the main navigation. */
 export function ServiceTabs({
   service: { id, permissions, has_software, has_properties, has_players },
@@ -111,6 +122,12 @@ export function ServiceTabs({
 
 export function AdminTabs() {
   return <Tabs label="Admin" base="/admin" tabs={ADMIN_TABS} />
+}
+
+/** The parts of your own account. */
+export function SettingsTabs({ isAdmin }: { isAdmin: boolean }) {
+  const tabs = SETTINGS_TABS.filter(({ need }) => !need || isAdmin)
+  return <Tabs label="Settings" base="/settings" tabs={tabs} />
 }
 
 /** Takes up the same space until the tabs are there. */
