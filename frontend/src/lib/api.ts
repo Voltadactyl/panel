@@ -66,6 +66,8 @@ export type ServiceDetails = Service & {
   has_software: boolean
   /** Whether it keeps settings in a server.properties file. */
   has_properties: boolean
+  /** Whether the panel can show its players. */
+  has_players: boolean
   connection: { label: string; value: string; secret: boolean }[]
 }
 
@@ -287,6 +289,30 @@ export type Property = {
     | { choice: [value: string, label: string][] }
   value: string
 }
+
+export type Player = { name: string; reason: string | null }
+
+/** Who plays on a Minecraft server, and who may. */
+export type Players = {
+  online: { most: number; names: string[] } | null
+  /** Why the panel doesn't know who's online. */
+  problem: string | null
+  whitelist_on: boolean | null
+  whitelist: Player[]
+  operators: Player[]
+  banned: Player[]
+}
+
+export type PlayerAction =
+  | "kick"
+  | "ban"
+  | "unban"
+  | "make_operator"
+  | "remove_operator"
+  | "add_to_whitelist"
+  | "remove_from_whitelist"
+  | "turn_on_whitelist"
+  | "turn_off_whitelist"
 
 /** A page of plugins, mods or modpacks to install. */
 export type Addons = {

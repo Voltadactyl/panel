@@ -19,6 +19,7 @@ mod mcp;
 mod members;
 mod nodes;
 mod password_reset;
+mod players;
 mod properties;
 mod schedules;
 mod secrets;
@@ -321,6 +322,10 @@ fn console() -> Router<AppState> {
         .route_layer(middleware::from_fn(auth::require_person))
         .route("/api/services/{id}/logs", get(services::logs))
         .route("/api/services/{id}/command", post(services::command))
+        .route(
+            "/api/services/{id}/players",
+            get(players::show).post(players::change),
+        )
 }
 
 fn service_files() -> Router<AppState> {

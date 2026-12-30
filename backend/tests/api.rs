@@ -2317,6 +2317,63 @@ async fn minecraft_settings_can_be_changed(db: PgPool) {
     remove(&admin, &uri).await;
 }
 
+#[sqlx::test]
+async fn minecraft_players_can_be_managed(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let new = json!({ "name": "game", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let uri = format!("/api/services/{}", created["id"]);
+    wait_until_ready(&admin, &uri).await;
+    let players = format!("{uri}/players");
+    assert_eq!(admin.get(&players).await.0, StatusCode::CONFLICT);
+    pretend(&db, "minecraft", &json!({ "TYPE": "PAPER" })).await;
+    let (_, before) = admin.get(&players).await;
+    assert_eq!(before["online"], Value::Null);
+    assert!(before["problem"].is_string());
+
+    // Answers like a server, and remembers what it was asked.
+    let container = "SELECT container FROM services";
+    let container: String = sqlx::query_scalar(container).fetch_one(&db).await.unwrap();
+    let script = r#"
+cat > /usr/local/bin/rcon-cli <<'END'
+#!/bin/sh
+echo "$1" >> /tmp/asked
+echo 'There are 1 of a max of 20 players online: Sam'
+END
+chmod +x /usr/local/bin/rcon-cli
+echo white-list=true > /data/server.properties
+echo '[{"uuid":"1","name":"sam"},{"uuid":"2","name":"Kim"}]' > /data/whitelist.json
+echo '[{"uuid":"3","name":"Bad","reason":"No"}]' > /data/banned-players.json
+"#;
+    let output = Command::new("docker")
+        .args(["exec", &container, "sh", "-c", script])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let (_, found) = admin.get(&players).await;
+    assert_eq!(found["online"], json!({ "most": 20, "names": ["Sam"] }));
+    assert_eq!(found["whitelist_on"], true);
+    assert_eq!(found["whitelist"][0]["name"], "Kim");
+    assert_eq!(found["banned"][0]["reason"], "No");
+    assert_eq!(found["operators"], json!([]));
+
+    let change = async |body: Value| admin.post(&players, body).await.0;
+    let ban = json!({ "action": "ban", "player": "Sam", "reason": "$(id) grief" });
+    assert_eq!(change(ban).await, StatusCode::OK);
+    let add = json!({ "action": "add_to_whitelist", "player": ".Lee" });
+    assert_eq!(change(add).await, StatusCode::OK);
+    let off = json!({ "action": "turn_off_whitelist" });
+    assert_eq!(change(off).await, StatusCode::OK);
+    let wrong = json!({ "action": "kick", "player": "@a" });
+    assert_eq!(change(wrong).await, StatusCode::UNPROCESSABLE_ENTITY);
+    let asked = shell(&format!("docker exec {container} tail -n 3 /tmp/asked"));
+    assert_eq!(
+        asked,
+        "minecraft:ban Sam $(id) grief\nminecraft:whitelist add .Lee\nminecraft:whitelist off"
+    );
+    remove(&admin, &uri).await;
+}
+
 /// Runs a command that has to work, and returns what it printed.
 fn shell(command: &str) -> String {
     let output = Command::new("sh").args(["-c", command]).output().unwrap();

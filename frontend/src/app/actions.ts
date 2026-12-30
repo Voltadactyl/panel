@@ -9,6 +9,8 @@ import {
   type Addons,
   type AddonSource,
   type Folder,
+  type PlayerAction,
+  type Players,
   type Property,
   type Result,
 } from "@/lib/api"
@@ -282,6 +284,24 @@ export async function sendCommand(
   const result = await authedApi<{ text: string }>(
     `/services/${Number(id)}/command`,
     { method: "POST", body: { command } }
+  )
+  return result.ok ? { answer: result.data.text } : { error: result.error }
+}
+
+export async function loadPlayers(id: number) {
+  return authedApi<Players>(`/services/${Number(id)}/players`)
+}
+
+/** Does something to a player, or to the whitelist, and returns what the server said. */
+export async function changePlayer(
+  id: number,
+  action: PlayerAction,
+  player?: string,
+  reason?: string
+): Promise<{ answer?: string; error?: string }> {
+  const result = await authedApi<{ text: string }>(
+    `/services/${Number(id)}/players`,
+    { method: "POST", body: { action, player, reason } }
   )
   return result.ok ? { answer: result.data.text } : { error: result.error }
 }

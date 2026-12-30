@@ -26,7 +26,7 @@ use crate::{
     backups, databases, disk, docker,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
-    members, nodes, properties,
+    members, nodes, players, properties,
     secrets::Sealed,
     templates::{self, Detail, Env},
 };
@@ -302,6 +302,8 @@ pub struct ServiceDetails {
     has_software: bool,
     /// Whether it keeps settings in a server.properties file.
     has_properties: bool,
+    /// Whether the panel can show its players.
+    has_players: bool,
 }
 
 async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
@@ -499,6 +501,7 @@ pub async fn show(
         kind: templates::find(&row.template).map(|template| template.kind),
         has_software: addons::is_for(&row.template),
         has_properties: properties::path(&row.template).is_some(),
+        has_players: players::is_for(&row.template),
         service: row.describe(work.as_ref(), states.as_ref()),
         node_id,
         node_host,
@@ -1515,6 +1518,12 @@ pub async fn command(
     let target = format!("{} on {}", new.command.trim(), row.name);
     log.write("Ran command", &target).await;
     Ok(Json(Answer { text }))
+}
+
+/// Gives a command to a game server and returns its answer.
+pub async fn run_command(state: &AppState, id: i64, command: &str) -> Result<String, ApiError> {
+    let row = find(state, id).await?;
+    send_command(state, &row, command).await
 }
 
 async fn send_command(state: &AppState, row: &Row, command: &str) -> Result<String, ApiError> {

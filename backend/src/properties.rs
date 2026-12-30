@@ -464,6 +464,14 @@ async fn open(
     Ok((files, template, path, text))
 }
 
+/// One value from the file, if it's there.
+pub async fn value(files: &Files, template: &str, name: &str) -> Option<String> {
+    let text = files.start_of(path(template)?, MOST_BYTES).await?;
+    let properties = read(template, &text);
+    let property = properties.into_iter().find(|one| one.name == name)?;
+    Some(property.value)
+}
+
 pub async fn show(
     State(state): State<AppState>,
     Path(id): Path<i64>,

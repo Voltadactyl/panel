@@ -8,6 +8,7 @@ import {
   ComputerTerminal01Icon,
   DatabaseIcon,
   Folder01Icon,
+  GameController03Icon,
   Globe02Icon,
   HardDriveIcon,
   PuzzleIcon,
@@ -38,6 +39,12 @@ const SERVICE_TABS: Tab[] = [
     path: "",
     label: "Console",
     icon: ComputerTerminal01Icon,
+    need: "console",
+  },
+  {
+    path: "/players",
+    label: "Players",
+    icon: GameController03Icon,
     need: "console",
   },
   { path: "/files", label: "Files", icon: Folder01Icon, need: "files" },
@@ -76,12 +83,13 @@ const ADMIN_TABS: Tab[] = [
 
 /** The parts of the open service that someone can use, right below the main navigation. */
 export function ServiceTabs({
-  service: { id, permissions, has_software, has_properties },
+  service: { id, permissions, has_software, has_properties, has_players },
 }: {
   service: ServiceDetails
 }) {
   const tabs = SERVICE_TABS.filter(({ path, need }) => {
     if (path === "/software" && !has_software) return false
+    if (path === "/players" && !has_players) return false
     // Someone who can change files can also change the Minecraft settings there.
     if (path === "/settings" && has_properties && permissions.includes("files"))
       return true
@@ -144,7 +152,7 @@ function Tabs({
               aria-current={current ? "page" : undefined}
               className={cn(
                 "flex h-13 shrink-0 items-center border-y-3 border-transparent font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset",
-                isDense ? "gap-1 px-2 text-[13px]" : "gap-2 px-3 text-sm",
+                isDense ? "gap-1 px-1.5 text-[13px]" : "gap-2 px-3 text-sm",
                 current && "border-b-primary text-foreground"
               )}
             >
