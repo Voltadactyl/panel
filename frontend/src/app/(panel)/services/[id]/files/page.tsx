@@ -24,6 +24,7 @@ async function Files({ params }: ServiceProps) {
   ])
   if (!result.ok) return null
   const { id } = result.data
+  const port = process.env.SFTP_PORT
   const username = session.ok ? session.data.user?.username : undefined
 
   return (
@@ -31,23 +32,29 @@ async function Files({ params }: ServiceProps) {
       <FileManager id={id} />
       <section>
         <h2 className="text-xl font-bold">SFTP</h2>
-        <p className="mt-1 mb-3 max-w-xl text-muted-foreground">
-          For large uploads, open these files in a program such as FileZilla or
-          WinSCP. The password is the one of your panel account.
-        </p>
-        <dl className="border-t">
-          <Copyable label="Host" value={host} secret={false} />
-          <Copyable
-            label="Port"
-            value={process.env.SFTP_PORT ?? "2022"}
-            secret={false}
-          />
-          <Copyable
-            label="Username"
-            value={`${username}.${id}`}
-            secret={false}
-          />
-        </dl>
+        {port ? (
+          <>
+            <p className="mt-1 mb-3 max-w-xl text-muted-foreground">
+              For large uploads, open these files in a program such as FileZilla
+              or WinSCP. The password is the one of your panel account.
+            </p>
+            <dl className="border-t">
+              <Copyable label="Host" value={host} secret={false} />
+              <Copyable label="Port" value={port} secret={false} />
+              <Copyable
+                label="Username"
+                value={`${username}.${id}`}
+                secret={false}
+              />
+            </dl>
+          </>
+        ) : (
+          <p className="mt-1 max-w-xl text-muted-foreground">
+            SFTP is off. To open these files in a program such as FileZilla, set
+            SFTP_PORT to a free port, such as 2022, in the panel&apos;s
+            environment and deploy it again.
+          </p>
+        )}
       </section>
     </>
   )

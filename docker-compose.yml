@@ -10,17 +10,19 @@ services:
       PGUSER: voltadactyl
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD to a long random password}
       PGDATABASE: voltadactyl
-      # Only shown to people. The port itself is below.
-      SFTP_PORT: ${SFTP_PORT:-2022}
+      # SFTP stays off until you choose a free port for it.
+      SFTP_PORT: ${SFTP_PORT:-}
+      VOLTADACTYL_SFTP_ADDR: ${SFTP_PORT:+0.0.0.0:2022}
     # Lets the panel run your services. This gives it full control over the server.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     # Dokploy's proxy reaches this port through the domain you set up, so it isn't published.
     expose:
       - "3000"
-    # For SFTP programs, which connect to the server directly.
+    # For SFTP programs, which connect to the server directly. Without a chosen port, Docker picks
+    # any free one that nothing listens on, so that this can't get in the way of a deploy.
     ports:
-      - "${SFTP_PORT:-2022}:2022"
+      - "${SFTP_PORT:-0}:2022"
 
   # The name is specific because Dokploy projects can share a network.
   voltadactyl-db:

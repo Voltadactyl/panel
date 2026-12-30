@@ -26,9 +26,13 @@ use tokio::{
 
 use crate::{AppState, activity::Log, auth::MAX_PASSWORD_BYTES, docker, services, tunnel};
 
-/// Serves SFTP until the panel stops.
+/// Serves SFTP until the panel stops. An empty address turns it off.
 pub async fn serve(state: AppState) -> Result<(), Box<dyn Error + Send + Sync>> {
     let address = env::var("VOLTADACTYL_SFTP_ADDR").unwrap_or_else(|_| "127.0.0.1:2022".into());
+    if address.is_empty() {
+        tracing::info!("SFTP is off");
+        return Ok(());
+    }
     serve_on(state, TcpListener::bind(address).await?).await
 }
 
