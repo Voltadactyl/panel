@@ -6,7 +6,7 @@ use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::{AppState, activity::Log, error::ApiError};
+use crate::{AppState, activity::Log, error::ApiError, secrets::Sealed};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,7 +72,7 @@ pub async fn check(state: &AppState, answer: Option<&str>) -> Result<(), ApiErro
     if is_off() {
         return Ok(());
     }
-    let settings: Option<(String, String)> = sqlx::query_as(
+    let settings: Option<(String, Sealed)> = sqlx::query_as(
         "SELECT captcha_provider, captcha_secret FROM settings
          WHERE captcha_provider IS NOT NULL",
     )
@@ -163,7 +163,7 @@ pub async fn set(
     )
     .bind(provider.name())
     .bind(site_key)
-    .bind(secret)
+    .bind(Sealed(secret.to_owned()))
     .execute(&state.db)
     .await?;
     log.write("Turned on the captcha", provider.name()).await;

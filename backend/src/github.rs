@@ -11,7 +11,7 @@ use futures_util::{Stream, stream};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-use crate::{auth::random_hex, error::ApiError};
+use crate::{auth::random_hex, error::ApiError, secrets::Sealed};
 
 /// Where to find the code of a service.
 #[derive(Clone, sqlx::FromRow)]
@@ -19,7 +19,7 @@ pub struct Repo {
     pub repo: String,
     pub branch: String,
     pub dockerfile: String,
-    pub token: String,
+    pub token: Sealed,
     pub auto_deploy: bool,
 }
 
@@ -59,7 +59,7 @@ pub const SOURCE: &str = "repo, branch, dockerfile, token <> '' AS has_token, au
 
 impl NewRepo {
     /// Checks that the repository and branch exist and can be read.
-    pub async fn check(self, saved_token: String) -> Result<Repo, ApiError> {
+    pub async fn check(self, saved_token: Sealed) -> Result<Repo, ApiError> {
         let repo = read_name(&self.repo).ok_or(ApiError::Invalid(
             "Enter the repository as owner/name, or paste its address on GitHub.",
         ))?;
@@ -86,7 +86,7 @@ impl NewRepo {
         }
         let token = match self.token.trim() {
             "" => saved_token,
-            token => token.into(),
+            token => Sealed(token.into()),
         };
         if token.len() > 500 || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(ApiError::Invalid("This doesn't look like an access token."));
@@ -195,7 +195,7 @@ impl Repo {
         }
         run(git
             .args(args)
-            .env("VOLTADACTYL_TOKEN", &self.token)
+            .env("VOLTADACTYL_TOKEN", &*self.token)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env_remove("GIT_ASKPASS")
             .env_remove("SSH_ASKPASS"))

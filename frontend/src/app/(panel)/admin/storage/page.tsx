@@ -112,7 +112,7 @@ async function Buckets() {
           required
           maxLength={500}
           autoComplete="off"
-          hint="Use keys that only work for this bucket. The panel's database stores them unencrypted."
+          hint="Use keys that only work for this bucket."
         />
       </ActionForm>
     </>

@@ -5,18 +5,18 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use sqlx::PgPool;
 
-use crate::{AppState, activity::Log, docker, error::ApiError, nodes};
+use crate::{AppState, activity::Log, docker, error::ApiError, nodes, secrets::Sealed};
 
 #[derive(sqlx::FromRow)]
 pub struct Bucket {
     endpoint: String,
     region: String,
     bucket: String,
-    access_key: String,
-    secret_key: String,
+    access_key: Sealed,
+    secret_key: Sealed,
 }
 
 impl Bucket {
@@ -56,8 +56,13 @@ pub struct View {
     endpoint: String,
     region: String,
     bucket: String,
-    access_key: String,
+    #[serde(serialize_with = "plain")]
+    access_key: Sealed,
     backups: i64,
+}
+
+fn plain<S: Serializer>(secret: &Sealed, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(secret)
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<View>>, ApiError> {
@@ -118,8 +123,8 @@ impl NewBucket {
         Ok(Bucket {
             region: region.into(),
             bucket: bucket.into(),
-            access_key: access_key.into(),
-            secret_key: secret_key.into(),
+            access_key: Sealed(access_key.into()),
+            secret_key: Sealed(secret_key.into()),
             endpoint,
         })
     }

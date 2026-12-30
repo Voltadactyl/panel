@@ -18,7 +18,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
-use crate::{auth::random_hex, error::ApiError};
+use crate::{auth::random_hex, error::ApiError, secrets::Sealed};
 
 pub struct Address {
     pub host: String,
@@ -92,13 +92,13 @@ async fn load_keys(db: &PgPool) -> Result<Keys, ApiError> {
         .map_err(ApiError::internal)?;
 
     let select = "SELECT private_key, public_key FROM ssh_key";
-    let mut saved: Option<(String, String)> = sqlx::query_as(select).fetch_optional(db).await?;
+    let mut saved: Option<(Sealed, String)> = sqlx::query_as(select).fetch_optional(db).await?;
     if saved.is_none() {
         let (private, public) = generate(&folder).await.map_err(ApiError::internal)?;
         sqlx::query(
             "INSERT INTO ssh_key (private_key, public_key) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         )
-        .bind(private)
+        .bind(Sealed(private))
         .bind(public)
         .execute(db)
         .await?;
@@ -106,7 +106,7 @@ async fn load_keys(db: &PgPool) -> Result<Keys, ApiError> {
     }
     let (private, public) = saved.ok_or(ApiError::internal("no SSH key"))?;
     let path = folder.join("key");
-    fs::write(&path, private).map_err(ApiError::internal)?;
+    fs::write(&path, &*private).map_err(ApiError::internal)?;
     fs::set_permissions(&path, Permissions::from_mode(0o600)).map_err(ApiError::internal)?;
     Ok(Keys { folder, public })
 }

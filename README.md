@@ -41,19 +41,17 @@ The first time you open the panel, it guides you through setup:
 
 Do this right after deploying, because until then anyone who opens the panel can.
 
-The mail server password is stored unencrypted in Postgres, because the panel needs it to send email. Use one made only for this panel, such as an app password.
-
 ## Services
 
 Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Uptime Kuma, n8n or any Docker image. Open a service to use its console, see its connection details, or stop it.
 
 - **Game servers:** Minecraft, Terraria and Factorio need a public port, which you add on the node's page first.
 - **Minecraft networks:** add Velocity, BungeeCord or Waterfall and enter the names of the servers behind it. On those servers, choose to let players join through a proxy. They then trust the proxy and have no public port.
-- **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token, which is stored unencrypted in the panel's database.
+- **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token.
 - **Console:** shows a service's output live, and can switch to a shell inside its container. Game servers also have a box to send commands.
 - **Files:** browse, edit, upload and download a service's files, also while it's stopped. For large uploads, turn on SFTP (see [Deploy on Dokploy](#deploy-on-dokploy)) and use the address on the service's **Files** page with your panel password. The first time, the panel builds a small helper image for this on the node.
 - **Software:** change a Minecraft server's type and version, and install plugins, mods and modpacks from Modrinth, Hangar and SpigotMC. Modpacks come from Modrinth and change the server's type and version, so back up first.
-- **Backups:** make, download and restore copies of a service's data. A Minecraft server keeps running while one is made, and other services freeze for a moment. You can make 10 per service, and the panel keeps the newest 7 that a schedule made. They stay on the service's node, unless you add an S3 bucket under **Admin**, **Storage** and choose it on the node's page. The bucket's keys are stored unencrypted in the panel's database.
+- **Backups:** make, download and restore copies of a service's data. A Minecraft server keeps running while one is made, and other services freeze for a moment. You can make 10 per service, and the panel keeps the newest 7 that a schedule made. They stay on the service's node, unless you add an S3 bucket under **Admin**, **Storage** and choose it on the node's page.
 - **Users:** give accounts that aren't admins access to a service, and choose what they can do with it. They don't see other services.
 - **Limits:** each service can have a memory, CPU and disk limit. The panel measures disk space every minute and stops a service that uses more, so it can go over for a moment. Builds don't count towards the limits.
 - **Between services:** services on the same node share a private network and connect using each other's names.
@@ -64,7 +62,7 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **Suspend and reinstall:** a suspended service can't run, but keeps its data. Reinstalling deletes its data and keeps its settings, passwords and backups.
 - **Data:** removing a service permanently deletes its data and its backups.
 
-The panel controls Docker through `/var/run/docker.sock`, so **an admin account has full control over the server**. Only make people you trust with that admins. Service passwords are stored unencrypted in the panel's database.
+The panel controls Docker through `/var/run/docker.sock`, so **an admin account has full control over the server**. Only make people you trust with that admins.
 
 ## Activity
 
@@ -113,7 +111,7 @@ They can add, start, stop and restart services, send commands, read logs, change
 
 Nodes are the servers your services run on. The panel's own server is the first one. To add another, open **Nodes** under **Admin**, choose **Add node** and follow the steps. The other server needs Docker and SSH, and the panel has to be able to reach its SSH port.
 
-- **Access:** the panel logs in with its own SSH key, which can only be used for forwarding connections, not for a shell. Access to Docker still means full control over that server. The key is stored unencrypted in the panel's database.
+- **Access:** the panel logs in with its own SSH key, which can only be used for forwarding connections, not for a shell. Access to Docker still means full control over that server.
 - **Identity:** the panel remembers a server's identity when you add it, and refuses to connect if that changes.
 - **Moving:** a service can move to another node with its data. It's stopped while its data is copied through the panel, and the old copy is only deleted once the new one runs. If it has a domain, point that to the new server afterwards.
 - **Allocations:** the ports on a node that services can open to the internet. Open a node to add them, as single ports or ranges. A service can then use a free one as its public port.
@@ -130,3 +128,7 @@ Create a **Compose** service from this repository. It runs the panel and its Pos
 To use SFTP, also set `SFTP_PORT=` to a free port of the server, such as `2022`, and open it in the firewall. Without it, SFTP is off.
 
 Set the password before the first deploy. Postgres keeps the first one it starts with.
+
+### The secret key
+
+The panel encrypts the passwords and keys it saves, such as those of services, S3 buckets and the mail server. It makes the key for that by itself and keeps it in `/data/secret.key`, in the volume `panel`. **Keep a copy of that file.** A backup of the database can't be used without it, and the panel doesn't start if it's gone. To choose the key yourself, set `VOLTADACTYL_SECRET_KEY` to at least 32 random characters before the first deploy.

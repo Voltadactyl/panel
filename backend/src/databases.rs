@@ -13,6 +13,7 @@ use crate::{
     auth::random_hex,
     docker,
     error::ApiError,
+    secrets::Sealed,
     templates::{self, Detail},
 };
 
@@ -141,7 +142,7 @@ pub async fn list(
     Path(id): Path<i64>,
 ) -> Result<Json<Databases>, ApiError> {
     let service = Host::find(&state, id).await?;
-    let rows: Vec<(i64, String, String, String, i32, String, i64)> = sqlx::query_as(
+    let rows: Vec<(i64, String, Sealed, String, i32, String, i64)> = sqlx::query_as(
         "SELECT databases.id, databases.name, password, services.name, port, template, node_id
          FROM databases JOIN services ON services.id = host_id
          WHERE service_id = $1 ORDER BY databases.id",
@@ -214,7 +215,7 @@ pub async fn create(
     .bind(id)
     .bind(new.host_id)
     .bind(&name)
-    .bind(&password)
+    .bind(Sealed(password.clone()))
     .execute(&mut *transaction)
     .await
     .map_err(|error| {

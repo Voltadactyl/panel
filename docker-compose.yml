@@ -15,8 +15,12 @@ services:
       VOLTADACTYL_SFTP_ADDR: ${SFTP_PORT:+0.0.0.0:2022}
       # Set this to off if a captcha that stopped working keeps you out.
       VOLTADACTYL_CAPTCHA: ${VOLTADACTYL_CAPTCHA:-}
-    # Lets the panel run your services. This gives it full control over the server.
+      # Only needed to choose the key that encrypts saved passwords yourself.
+      VOLTADACTYL_SECRET_KEY: ${VOLTADACTYL_SECRET_KEY:-}
     volumes:
+      # Holds that key. Without it, the saved passwords can't be read anymore.
+      - panel:/data
+      # Lets the panel run your services. This gives it full control over the server.
       - /var/run/docker.sock:/var/run/docker.sock
     # Dokploy's proxy reaches this port through the domain you set up, so it isn't published.
     expose:
@@ -43,4 +47,5 @@ services:
       retries: 12
 
 volumes:
+  panel:
   postgres:

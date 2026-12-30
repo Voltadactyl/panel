@@ -9,7 +9,7 @@ use lettre::{
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::{AppState, activity::Log, auth::CurrentUser, error::ApiError};
+use crate::{AppState, activity::Log, auth::CurrentUser, error::ApiError, secrets::Sealed};
 
 #[derive(sqlx::FromRow)]
 struct Settings {
@@ -18,7 +18,7 @@ struct Settings {
     smtp_port: i32,
     smtp_security: String,
     smtp_username: String,
-    smtp_password: String,
+    smtp_password: Sealed,
     smtp_from: String,
     brand_name: String,
 }
@@ -96,7 +96,7 @@ pub async fn send(db: &PgPool, to: &str, subject: &str, body: String) -> Result<
     if !settings.smtp_username.is_empty() {
         transport = transport.credentials(Credentials::new(
             settings.smtp_username,
-            settings.smtp_password,
+            settings.smtp_password.0,
         ));
     }
     transport.build().send(message).await.map_err(|error| {
@@ -207,7 +207,7 @@ pub async fn set_smtp(
     let username = smtp.username.trim();
 
     let password = if username.is_empty() {
-        String::new()
+        Sealed(String::new())
     } else if smtp.password.is_empty() {
         // The saved password only goes to the server and username it was entered for.
         let saved = load(&state.db).await?;
@@ -216,7 +216,7 @@ pub async fn set_smtp(
         }
         saved.smtp_password
     } else {
-        smtp.password
+        Sealed(smtp.password)
     };
 
     sqlx::query(

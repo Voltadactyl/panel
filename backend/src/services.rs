@@ -15,7 +15,7 @@ use bollard::{
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, Row as _, types::Json as Jsonb};
+use sqlx::{PgConnection, Row as _};
 use tokio::{sync::Mutex as AsyncMutex, time::timeout};
 
 use crate::{
@@ -27,6 +27,7 @@ use crate::{
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
     members, nodes,
+    secrets::Sealed,
     templates::{self, Detail, Env},
 };
 
@@ -148,7 +149,7 @@ struct Row {
     port: i32,
     public_port: Option<i32>,
     domain: Option<String>,
-    env: Jsonb<Env>,
+    env: Sealed<Env>,
     container: String,
     memory_mb: Option<i32>,
     cpu_millis: Option<i32>,
@@ -786,7 +787,7 @@ pub async fn create(
     let (public_port, domain) = new.access.check(&state, &new.template, &env, node).await?;
     state.nodes.docker(node).await?;
     let source = if new.template == GITHUB {
-        Some(new.source.check(String::new()).await?)
+        Some(new.source.check(Sealed(String::new())).await?)
     } else {
         None
     };
@@ -805,7 +806,7 @@ pub async fn create(
         .bind(i32::from(port))
         .bind(public_port)
         .bind(domain)
-        .bind(Jsonb(env))
+        .bind(Sealed(env))
         .bind(container)
         .bind(node)
         .bind(memory_mb)

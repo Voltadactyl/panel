@@ -24,7 +24,10 @@ use tokio::{
     time::{interval, sleep},
 };
 
-use crate::{AppState, activity::Log, auth::MAX_PASSWORD_BYTES, docker, members, services, tunnel};
+use crate::{
+    AppState, activity::Log, auth::MAX_PASSWORD_BYTES, docker, members, secrets::Sealed, services,
+    tunnel,
+};
 
 /// Serves SFTP until the panel stops. An empty address turns it off.
 pub async fn serve(state: AppState) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -110,10 +113,10 @@ async fn welcome(
 
 async fn host_key(state: &AppState) -> Result<PrivateKey, Box<dyn Error + Send + Sync>> {
     let select = "SELECT private_key FROM sftp_key";
-    let mut saved: Option<String> = sqlx::query_scalar(select).fetch_optional(&state.db).await?;
+    let mut saved: Option<Sealed> = sqlx::query_scalar(select).fetch_optional(&state.db).await?;
     if saved.is_none() {
         sqlx::query("INSERT INTO sftp_key (private_key) VALUES ($1) ON CONFLICT DO NOTHING")
-            .bind(tunnel::new_key().await?)
+            .bind(Sealed(tunnel::new_key().await?))
             .execute(&state.db)
             .await?;
         saved = sqlx::query_scalar(select).fetch_optional(&state.db).await?;

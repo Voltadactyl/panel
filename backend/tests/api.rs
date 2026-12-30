@@ -2166,6 +2166,26 @@ async fn registries() -> Sites {
     }
 }
 
+/// Turns every service into one from another template, without changing its container.
+async fn pretend(db: &PgPool, template: &str, env: &Value) {
+    // Without this, the panel encrypts everything when it starts, like after an update.
+    sqlx::raw_sql(
+        "UPDATE settings SET secret_check = NULL;
+         UPDATE ssh_key SET private_key = '';
+         UPDATE sftp_key SET private_key = ''",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE services SET template = $1, env = $2")
+        .bind(template)
+        .bind(env.to_string())
+        .execute(db)
+        .await
+        .unwrap();
+    AppState::new(db.clone()).await.unwrap();
+}
+
 #[sqlx::test]
 async fn plugins_and_modpacks_can_be_installed(db: PgPool) {
     let mut state = AppState::new(db.clone()).await.unwrap();
@@ -2178,13 +2198,8 @@ async fn plugins_and_modpacks_can_be_installed(db: PgPool) {
     let software = format!("{uri}/software");
     assert_eq!(admin.get(&software).await.0, StatusCode::CONFLICT);
     // Both keep their files in /data, and this one starts without a download.
-    sqlx::query(
-        "UPDATE services SET template = 'minecraft',
-            env = env || '{\"TYPE\": \"PAPER\", \"VERSION\": \"1.21.4\"}'",
-    )
-    .execute(&db)
-    .await
-    .unwrap();
+    let env = json!({ "TYPE": "PAPER", "VERSION": "1.21.4" });
+    pretend(&db, "minecraft", &env).await;
 
     let search = format!("{software}/search?source=modrinth&query=x");
     let (_, found) = admin.get(&search).await;
@@ -2231,12 +2246,12 @@ async fn plugins_and_modpacks_can_be_installed(db: PgPool) {
     let (_, body) = admin.get(&software).await;
     assert_eq!(body["modpack"], "The pack 1.0");
     assert_eq!(body["kind"], "mod");
-    let env = "SELECT env::text FROM services";
-    let saved: String = sqlx::query_scalar(env).fetch_one(&db).await.unwrap();
-    assert!(
-        saved.contains("\"MODRINTH_VERSION\": \"pack-1.0\""),
-        "{saved}"
-    );
+    let container = "SELECT container FROM services";
+    let container: String = sqlx::query_scalar(container).fetch_one(&db).await.unwrap();
+    let env = shell(&format!(
+        "docker inspect -f '{{{{.Config.Env}}}}' {container}"
+    ));
+    assert!(env.contains("MODRINTH_VERSION=pack-1.0"), "{env}");
 
     let plain = json!({ "type": "PURPUR", "version": "1.21.4" });
     let (status, body) = admin.put(&software, plain).await;
@@ -2364,4 +2379,54 @@ async fn backups_can_be_made_and_restored(db: PgPool) {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(admin.delete(&bucket_uri).await, StatusCode::NO_CONTENT);
     shell(&format!("docker rm -f {store}"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn secrets_are_encrypted_in_the_database(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let smtp = json!({
+        "host": "127.0.0.1", "port": 2525, "security": "none",
+        "username": "panel", "password": "hunter2", "from": "panel@example.com",
+    });
+    let (status, _) = admin.put("/api/settings/smtp", smtp).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let saved = "SELECT smtp_password FROM settings";
+    let password: String = sqlx::query_scalar(saved).fetch_one(&db).await.unwrap();
+    assert!(password.starts_with("v1.") && !password.contains("hunter2"));
+
+    // What an older version left behind is encrypted when the panel starts.
+    sqlx::query("UPDATE settings SET smtp_password = 'hunter2', secret_check = NULL")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO services (name, template, image, port, env, container, node_id)
+         SELECT 'cache', 'valkey', 'valkey', 6379, '{\"REDISCLI_AUTH\": \"swordfish\"}', 'c', id
+         FROM nodes",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let restarted = Client {
+        token: admin.token.clone(),
+        ..Client::new(db.clone()).await
+    };
+    let password: String = sqlx::query_scalar(saved).fetch_one(&db).await.unwrap();
+    assert!(password.starts_with("v1."));
+    let env: String = sqlx::query_scalar("SELECT env FROM services")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(env.starts_with("v1."));
+    let (_, services) = restarted.get("/api/services").await;
+    let id = &services[0]["id"];
+    let (_, service) = restarted.get(&format!("/api/services/{id}")).await;
+    assert_eq!(service["connection"][2]["value"], "swordfish");
+
+    // It doesn't start with the wrong key, because nothing would work.
+    sqlx::query("UPDATE settings SET secret_check = 'v1.AAAA'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(AppState::new(db).await.is_err());
 }

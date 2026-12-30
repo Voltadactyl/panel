@@ -19,6 +19,7 @@ mod mcp;
 mod members;
 mod nodes;
 mod schedules;
+mod secrets;
 mod server;
 mod services;
 mod sftp;
@@ -82,6 +83,9 @@ impl AppState {
     /// Runs pending migrations and prepares the shared state.
     pub async fn new(db: PgPool) -> Result<Self, Box<dyn Error>> {
         sqlx::migrate!().run(&db).await?;
+        secrets::unlock(&db)
+            .await
+            .map_err(|error| -> Box<dyn Error> { error })?;
         let nodes = nodes::Nodes::load(&db).await?;
         let mut system = System::new()?;
         system.refresh_cpu_usage();
