@@ -113,6 +113,19 @@ export type Databases = {
   hosts: { id: number; name: string }[]
 }
 
+/** A folder of a service. */
+export type Folder = {
+  path: string
+  /** The folders whose contents are kept. */
+  folders: string[]
+  entries: {
+    name: string
+    kind: "folder" | "file" | "link" | "other"
+    size: number
+    modified: number
+  }[]
+}
+
 export type ApiKey = {
   id: number
   name: string
@@ -154,7 +167,7 @@ export type Server = {
   disk: Usage | null
 }
 
-type Person = {
+export type Person = {
   id: number
   username: string
   first_name: string

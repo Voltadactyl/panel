@@ -1,6 +1,6 @@
 "use client"
 
-import { Trash2 } from "lucide-react"
+import { Delete02Icon } from "@hugeicons/core-free-icons"
 import { useState, useTransition } from "react"
 
 import type { FormState } from "@/app/actions"
@@ -15,6 +15,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
+import { Icon } from "@/components/icon"
 import { Button } from "@/components/ui/button"
 
 /** A button that asks before it does something that can't be undone. */
@@ -24,13 +25,15 @@ export function RemoveButton({
   label,
   description,
   verb = "Remove",
+  asText = verb !== "Remove",
 }: {
   name: string
   action: () => Promise<FormState>
   label: string
   description: string
-  /** Anything else than removing gets a button with text instead of a bin. */
   verb?: "Remove" | "Reinstall"
+  /** Shows the verb instead of only a bin. */
+  asText?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
@@ -54,14 +57,14 @@ export function RemoveButton({
     >
       <AlertDialogTrigger
         render={
-          verb === "Remove" ? (
-            <Button variant="ghost" size="icon" aria-label={`Remove ${name}`} />
+          asText ? (
+            <Button variant="destructive" />
           ) : (
-            <Button variant="outline" />
+            <Button variant="ghost" size="icon" aria-label={`Remove ${name}`} />
           )
         }
       >
-        {verb === "Remove" ? <Trash2 /> : verb}
+        {asText ? verb : <Icon icon={Delete02Icon} />}
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>

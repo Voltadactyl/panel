@@ -1,19 +1,23 @@
 "use client"
 
+import type { IconSvgElement } from "@hugeicons/react"
 import { useState, useTransition } from "react"
 
 import type { FormState } from "@/app/actions"
+import { Icon } from "@/components/icon"
 import { Button } from "@/components/ui/button"
 
 /** A button that runs a server action and shows its error or a success message. */
 export function ActionButton({
   action,
   label,
+  icon,
   name,
   savedMessage,
 }: {
   action: () => Promise<FormState>
   label: string
+  icon?: IconSvgElement
   /** What the button applies to, for screen readers. */
   name?: string
   savedMessage?: string
@@ -34,6 +38,7 @@ export function ActionButton({
           })
         }
       >
+        {icon && <Icon icon={icon} />}
         {label}
       </Button>
       {state.error && (

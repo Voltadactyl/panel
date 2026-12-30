@@ -1,22 +1,28 @@
 "use client"
 
+import {
+  Clock01Icon,
+  CloudServerIcon,
+  DashboardSquare01Icon,
+} from "@hugeicons/core-free-icons"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { Suspense } from "react"
 
-import { LogOutButton } from "@/components/log-out-button"
+import { Icon } from "@/components/icon"
+import { ProfileMenu, type Profile } from "@/components/profile-menu"
 import { APP_ICON_URL } from "@/lib/brand"
 import { cn } from "@/lib/utils"
 
 const LINKS = [
-  { href: "/", label: "Services" },
-  { href: "/nodes", label: "Nodes" },
-  { href: "/activity", label: "Activity", adminOnly: true },
-  { href: "/admin", label: "Admin", adminOnly: true },
-  { href: "/settings", label: "Settings" },
+  { href: "/", label: "Services", icon: DashboardSquare01Icon },
+  { href: "/nodes", label: "Nodes", icon: CloudServerIcon },
+  { href: "/activity", label: "Activity", icon: Clock01Icon, adminOnly: true },
 ]
 
-export function SiteHeader({ isAdmin }: { isAdmin: boolean }) {
+export function SiteHeader({ user }: { user?: Profile }) {
+  const isAdmin = !!user?.is_admin
+
   return (
     <header className="bg-ink text-bone">
       <div className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-6 px-5 sm:h-18 sm:flex-nowrap sm:px-8">
@@ -43,7 +49,7 @@ export function SiteHeader({ isAdmin }: { isAdmin: boolean }) {
             <CurrentNavLinks isAdmin={isAdmin} />
           </Suspense>
         </nav>
-        <LogOutButton className="rounded-sm border border-bone/40 px-3 py-1.5 text-sm font-medium outline-none hover:border-bone focus-visible:ring-3 focus-visible:ring-bone" />
+        <ProfileMenu user={user} />
       </div>
     </header>
   )
@@ -61,7 +67,7 @@ function NavLinks({
   pathname?: string
 }) {
   return LINKS.filter((link) => isAdmin || !link.adminOnly).map(
-    ({ href, label }) => {
+    ({ href, label, icon }) => {
       const section = href === "/" ? "/services" : href
       const current = pathname === href || pathname?.startsWith(`${section}/`)
       return (
@@ -70,10 +76,11 @@ function NavLinks({
           href={href}
           aria-current={current ? "page" : undefined}
           className={cn(
-            "flex items-center border-y-4 border-transparent px-3 text-sm font-medium text-bone/75 outline-none hover:text-bone focus-visible:ring-3 focus-visible:ring-bone focus-visible:ring-inset",
+            "flex items-center gap-2 border-y-4 border-transparent px-3 text-sm font-medium text-bone/75 outline-none hover:text-bone focus-visible:ring-3 focus-visible:ring-bone focus-visible:ring-inset",
             current && "border-b-[#f0673b] text-bone"
           )}
         >
+          <Icon icon={icon} className="size-5" />
           {label}
         </Link>
       )

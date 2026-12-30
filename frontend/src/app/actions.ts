@@ -3,7 +3,7 @@
 import { refresh } from "next/cache"
 import { redirect } from "next/navigation"
 
-import { api, type Result } from "@/lib/api"
+import { api, type Folder, type Result } from "@/lib/api"
 import { authedApi, endSession, saveSession, serverName } from "@/lib/session"
 
 export type FormState = {
@@ -252,6 +252,48 @@ export async function sendCommand(
     { method: "POST", body: { command } }
   )
   return result.ok ? { answer: result.data.text } : { error: result.error }
+}
+
+/** Changes a service's files. The page asks for the new list by itself. */
+async function changeFiles(
+  id: number,
+  path: string,
+  method: string,
+  body?: unknown
+): Promise<{ error?: string }> {
+  const result = await authedApi(`/services/${Number(id)}/files${path}`, {
+    method,
+    body,
+  })
+  return result.ok ? {} : { error: result.error }
+}
+
+export async function listFiles(id: number, path: string) {
+  const query = new URLSearchParams({ path })
+  return authedApi<Folder>(`/services/${Number(id)}/files?${query}`)
+}
+
+export async function readFile(id: number, path: string) {
+  const query = new URLSearchParams({ path })
+  return authedApi<{ text: string }>(
+    `/services/${Number(id)}/files/text?${query}`
+  )
+}
+
+export async function saveFile(id: number, path: string, text: string) {
+  return changeFiles(id, "/text", "PUT", { path, text })
+}
+
+export async function makeFolder(id: number, path: string) {
+  return changeFiles(id, "/folder", "POST", { path })
+}
+
+export async function renameFile(id: number, from: string, to: string) {
+  return changeFiles(id, "/rename", "POST", { from, to })
+}
+
+export async function removeFile(id: number, path: string) {
+  return changeFiles(id, `?${new URLSearchParams({ path })}`, "DELETE")
 }
 
 const AFTER = {

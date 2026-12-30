@@ -1,0 +1,64 @@
+import type { Metadata } from "next"
+import { Suspense } from "react"
+
+import { saveSettings } from "@/app/actions"
+import { ActionForm } from "@/components/action-form"
+import {
+  GameFields,
+  LimitFields,
+  VariablesField,
+} from "@/components/settings-fields"
+import type { Template } from "@/lib/api"
+import { getService, type ServiceProps } from "@/lib/service"
+import { authedApi } from "@/lib/session"
+
+export const metadata: Metadata = { title: "Settings" }
+
+export default function Page({ params }: ServiceProps) {
+  return (
+    <Suspense fallback={<p className="text-muted-foreground">Loading…</p>}>
+      <Settings params={params} />
+    </Suspense>
+  )
+}
+
+async function Settings({ params }: ServiceProps) {
+  const result = await getService(params)
+  if (!result.ok) return null
+  const service = result.data
+  const templates = await authedApi<Template[]>("/templates")
+  const template = templates.ok
+    ? templates.data.find(({ id }) => id === service.template)
+    : undefined
+  const { id } = service
+
+  return (
+    <section>
+      <h2 className="text-xl font-bold">Settings</h2>
+      <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+        Saving restarts the service.
+        {service.variables !== null &&
+          " Only files in the image's data volumes are kept."}
+      </p>
+      <ActionForm
+        action={saveSettings.bind(null, id)}
+        submitLabel="Save and restart"
+        savedMessage="Saved"
+        className="max-w-md"
+      >
+        {service.variables !== null && (
+          <VariablesField defaultValue={service.variables} />
+        )}
+        {template?.settings && (
+          <GameFields settings={template.settings} values={service.settings} />
+        )}
+        <LimitFields
+          memory={service.memory_mb}
+          cpus={service.cpus}
+          disk={service.disk_mb}
+          diskUsed={service.disk_used}
+        />
+      </ActionForm>
+    </section>
+  )
+}
