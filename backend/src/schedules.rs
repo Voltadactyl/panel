@@ -9,7 +9,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{AppState, activity::Log, error::ApiError, services};
+use crate::{
+    AppState, activity::Log, auth::CurrentUser, backups, error::ApiError, members, services,
+};
 
 /// How many schedules a service can have.
 const MOST: i64 = 50;
@@ -111,6 +113,7 @@ enum Action {
     Stop,
     Restart,
     Command,
+    Backup,
 }
 
 impl Action {
@@ -120,6 +123,7 @@ impl Action {
             Self::Stop => "stop",
             Self::Restart => "restart",
             Self::Command => "command",
+            Self::Backup => "backup",
         }
     }
 }
@@ -180,8 +184,16 @@ pub async fn create(
     State(state): State<AppState>,
     log: Log,
     Path(id): Path<i64>,
+    user: CurrentUser,
     Json(new): Json<NewSchedule>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    // Otherwise a schedule could do what someone isn't allowed to do themselves.
+    let need = match new.action {
+        Action::Start | Action::Stop | Action::Restart => "power",
+        Action::Command => "console",
+        Action::Backup => "backups",
+    };
+    members::check(&state.db, &user, id, need).await?;
     let cron = new.cron.split_ascii_whitespace().collect::<Vec<_>>();
     let cron = cron.join(" ");
     if cron.len() > 200 || Cron::parse(&cron).is_none() {
@@ -317,10 +329,11 @@ async fn run_due(state: &AppState) -> Result<(), sqlx::Error> {
 }
 
 async fn run(state: &AppState, due: &Due) -> Result<(), ApiError> {
-    let (service, log) = (Path(due.service_id), Log::panel(state));
+    let (service, log) = (Path(due.service_id), Log::panel(state).on(due.service_id));
     let state = State(state.clone());
     match (due.action.as_str(), &due.command) {
         ("start", _) => services::start(state, log, service).await.map(drop),
+        ("backup", _) => backups::run_scheduled(&state, due.service_id, log).await,
         ("stop", _) => services::stop(state, log, service).await.map(drop),
         ("restart", _) => {
             // Someone may have stopped it on purpose.

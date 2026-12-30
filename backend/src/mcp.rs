@@ -158,6 +158,8 @@ impl Caller {
             "read_file" => (get, service()? + "/files/text" + &path(), None),
             "write_file" => (Method::PUT, service()? + "/files/text", body()),
             "add_folder" => (post, service()? + "/files/folder", body()),
+            "list_backups" => (get, service()? + "/backups", None),
+            "back_up" => (post, service()? + "/backups", None),
             "list_schedules" => (get, service()? + "/schedules", None),
             "add_schedule" => (post, service()? + "/schedules", body()),
             "remove_schedule" => {
@@ -350,12 +352,14 @@ fn tools() -> Vec<Tool> {
             ("text", "string", "The complete new text"),
         ]),
         tool("add_folder", Adds, "Makes a folder.", &[SERVICE, FILE]),
+        tool("list_backups", Reads, "Lists the backups of a service. Restoring one is only possible in the panel.", &[SERVICE]),
+        tool("back_up", Adds, "Makes a backup of a service in the background. Most services freeze while it's made.", &[SERVICE]),
         tool("list_schedules", Reads, "Lists what a service does by itself at certain times.", &[SERVICE]),
         tool("add_schedule", Adds, "Lets the panel do something with a service at certain times.", &[
             SERVICE,
             ("cron", "string", "Five cron fields, such as 30 4 * * 1 for every Monday at 4:30"),
             ("timezone?", "string", "Such as Europe/Amsterdam. UTC if left out."),
-            ("action", "string", "start, stop, restart or command"),
+            ("action", "string", "start, stop, restart, backup or command"),
             ("command?", "string", "What to send to a game server, for the action command"),
         ]),
         tool("remove_schedule", Changes, "Removes a schedule.", &[

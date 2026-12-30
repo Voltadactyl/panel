@@ -13,6 +13,8 @@ services:
       # SFTP stays off until you choose a free port for it.
       SFTP_PORT: ${SFTP_PORT:-}
       VOLTADACTYL_SFTP_ADDR: ${SFTP_PORT:+0.0.0.0:2022}
+      # Set this to off if a captcha that stopped working keeps you out.
+      VOLTADACTYL_CAPTCHA: ${VOLTADACTYL_CAPTCHA:-}
     # Lets the panel run your services. This gives it full control over the server.
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

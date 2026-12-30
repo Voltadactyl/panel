@@ -458,6 +458,19 @@ pub fn new_env(template: &str) -> Result<Env, ApiError> {
         .collect())
 }
 
+/// What there is to choose for a setting of a game.
+pub fn choices(template: &str, setting: &str) -> &'static [(&'static str, &'static str)] {
+    let game = find(template).and_then(|template| template.game.as_ref());
+    let settings = game.map_or(&[][..], |game| game.settings);
+    match settings.iter().find(|one| one.name == setting) {
+        Some(Setting {
+            kind: Kind::Choice(choices),
+            ..
+        }) => choices,
+        _ => &[],
+    }
+}
+
 /// The settings to save for a game, using the defaults for what's left out.
 pub fn read_settings(game: &Game, chosen: &Env) -> Result<Env, ApiError> {
     game.settings

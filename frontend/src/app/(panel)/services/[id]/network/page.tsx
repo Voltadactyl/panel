@@ -2,11 +2,12 @@ import type { Metadata } from "next"
 import { Suspense } from "react"
 
 import { saveAccess } from "@/app/actions"
+import { NoAccess } from "@/components/no-access"
 import { AccessFields } from "@/components/access-fields"
 import { ActionForm } from "@/components/action-form"
 import { Copyable } from "@/components/copyable"
 import type { Allocation, Template } from "@/lib/api"
-import { getService, type ServiceProps } from "@/lib/service"
+import { getService, may, type ServiceProps } from "@/lib/service"
 import { authedApi, serverName } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Network" }
@@ -23,6 +24,7 @@ async function Network({ params }: ServiceProps) {
   const result = await getService(params)
   if (!result.ok) return null
   const service = result.data
+  if (!may(service, "admin")) return <NoAccess />
   const templates = await authedApi<Template[]>("/templates")
   const template = templates.ok
     ? templates.data.find(({ id }) => id === service.template)

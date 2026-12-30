@@ -24,7 +24,7 @@ use tokio::{
     time::{interval, sleep},
 };
 
-use crate::{AppState, activity::Log, auth::MAX_PASSWORD_BYTES, docker, services, tunnel};
+use crate::{AppState, activity::Log, auth::MAX_PASSWORD_BYTES, docker, members, services, tunnel};
 
 /// Serves SFTP until the panel stops. An empty address turns it off.
 pub async fn serve(state: AppState) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -131,17 +131,16 @@ struct Login {
 }
 
 impl Login {
-    /// Whether the account is still an admin with the same password.
+    /// Whether the account still has access with the same password.
     async fn is_valid(&self, state: &AppState) -> bool {
-        sqlx::query_scalar(
-            "SELECT is_admin AND NOT must_confirm_email AND password_hash = $2
-             FROM users WHERE id = $1",
-        )
-        .bind(self.user)
-        .bind(&self.password_hash)
-        .fetch_optional(&state.db)
-        .await
-        .is_ok_and(|valid| valid.unwrap_or(false))
+        let same: Result<Option<bool>, _> =
+            sqlx::query_scalar("SELECT password_hash = $2 FROM users WHERE id = $1")
+                .bind(self.user)
+                .bind(&self.password_hash)
+                .fetch_optional(&state.db)
+                .await;
+        matches!(same, Ok(Some(true)))
+            && members::still_may(&state.db, self.user, self.service, "files").await
     }
 }
 
@@ -236,6 +235,7 @@ async fn connect(state: &AppState, login: &Login, channel: Channel<Msg>) -> Resu
         .map_err(|error| error.to_string())?;
     let (mut files, _) = docker::open_files(&place.docker, &place.container).await?;
     Log::of(state, &login.username)
+        .on(login.service)
         .write("Opened SFTP for", &place.name)
         .await;
     let mut channel = channel.into_stream();

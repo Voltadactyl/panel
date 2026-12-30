@@ -12,6 +12,7 @@ use crate::{
     AppState, account,
     activity::Log,
     auth::{self, CurrentUser, NewSession},
+    captcha,
     error::ApiError,
     mail,
 };
@@ -42,6 +43,8 @@ pub struct NewUser {
     /// Only used when an admin adds the account.
     #[serde(default)]
     is_admin: bool,
+    /// Only used when a visitor signs up.
+    captcha: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +174,7 @@ pub async fn sign_up(
         return Err(ApiError::Forbidden("Sign-up is closed on this panel."));
     }
     let mut new = new.validate()?;
+    captcha::check(&state, new.captcha.as_deref()).await?;
 
     // Keeps a bot from filling the panel with accounts or using it to send spam.
     let recent: i64 = sqlx::query_scalar(

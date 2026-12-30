@@ -26,14 +26,18 @@ export function RemoveButton({
   description,
   verb = "Remove",
   asText = verb !== "Remove",
+  isDestructive = true,
+  disabled,
 }: {
   name: string
   action: () => Promise<FormState>
   label: string
   description: string
-  verb?: "Remove" | "Reinstall"
+  verb?: "Remove" | "Reinstall" | "Restore" | "Install"
   /** Shows the verb instead of only a bin. */
   asText?: boolean
+  isDestructive?: boolean
+  disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
@@ -58,9 +62,18 @@ export function RemoveButton({
       <AlertDialogTrigger
         render={
           asText ? (
-            <Button variant="destructive" />
+            <Button
+              variant={isDestructive ? "destructive" : "outline"}
+              aria-label={`${verb} ${name}`}
+              disabled={disabled}
+            />
           ) : (
-            <Button variant="ghost" size="icon" aria-label={`Remove ${name}`} />
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={`Remove ${name}`}
+              disabled={disabled}
+            />
           )
         }
       >
@@ -81,7 +94,7 @@ export function RemoveButton({
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
-            variant="destructive"
+            variant={isDestructive ? "destructive" : "default"}
             onClick={remove}
             disabled={pending}
           >

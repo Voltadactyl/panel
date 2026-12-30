@@ -9,6 +9,8 @@ const STATUSES: Record<Status, { label: string; dot: string }> = {
   removing: { label: "Removing…", dot: "bg-primary animate-pulse" },
   moving: { label: "Moving…", dot: "bg-primary animate-pulse" },
   reinstalling: { label: "Reinstalling…", dot: "bg-primary animate-pulse" },
+  backing_up: { label: "Backing up…", dot: "bg-primary animate-pulse" },
+  restoring: { label: "Restoring…", dot: "bg-primary animate-pulse" },
   suspended: { label: "Suspended", dot: "bg-muted-foreground" },
   stopped: { label: "Stopped", dot: "border-2 border-muted-foreground" },
   crashing: { label: "Keeps crashing", dot: "bg-destructive" },

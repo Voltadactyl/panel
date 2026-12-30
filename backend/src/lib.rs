@@ -1,8 +1,13 @@
 mod account;
 mod activity;
+mod addons;
 mod allocations;
 mod api_keys;
 mod auth;
+mod backups;
+mod branding;
+mod buckets;
+mod captcha;
 mod databases;
 mod disk;
 mod docker;
@@ -11,6 +16,7 @@ mod files;
 mod github;
 mod mail;
 mod mcp;
+mod members;
 mod nodes;
 mod schedules;
 mod server;
@@ -22,8 +28,10 @@ mod tunnel;
 mod users;
 
 use std::{
+    collections::HashMap,
     error::Error,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -46,6 +54,28 @@ pub struct AppState {
     pub(crate) nodes: Arc<nodes::Nodes>,
     pub(crate) runtime: Arc<services::Runtime>,
     pub(crate) tickets: Arc<terminal::Tickets>,
+    pub(crate) http: reqwest::Client,
+    pub sites: Arc<Sites>,
+}
+
+/// Other websites that the panel uses.
+pub struct Sites {
+    pub modrinth: String,
+    pub hangar: String,
+    pub spiget: String,
+    /// Where to check the answers to a captcha, by its provider.
+    pub captcha: HashMap<String, String>,
+}
+
+impl Default for Sites {
+    fn default() -> Self {
+        Self {
+            modrinth: "https://api.modrinth.com".into(),
+            hangar: "https://hangar.papermc.io".into(),
+            spiget: "https://api.spiget.org".into(),
+            captcha: captcha::sites(),
+        }
+    }
 }
 
 impl AppState {
@@ -55,6 +85,20 @@ impl AppState {
         let nodes = nodes::Nodes::load(&db).await?;
         let mut system = System::new()?;
         system.refresh_cpu_usage();
+        // The rest of the panel already uses ring, and the newer one needs more to build it.
+        #[expect(deprecated)]
+        let crypto = rustls::crypto::ring::default_provider();
+        // Fails if there already is one, which is just as good.
+        let _ = crypto.install_default();
+        let http = reqwest::Client::builder()
+            .user_agent(concat!(
+                "Voltadactyl/panel/",
+                env!("CARGO_PKG_VERSION"),
+                " (github.com/Voltadactyl/panel)"
+            ))
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            .build()?;
         Ok(Self {
             db,
             passwords: auth::Passwords::new().map_err(|error| error.to_string())?,
@@ -62,6 +106,8 @@ impl AppState {
             nodes: Arc::new(nodes),
             runtime: Arc::default(),
             tickets: Arc::default(),
+            http,
+            sites: Arc::default(),
         })
     }
 }
@@ -79,6 +125,11 @@ pub async fn watch_github(state: AppState) {
 /// Stops services that use too much disk space. Runs until the panel stops.
 pub async fn watch_disks(state: AppState) {
     services::limit_disks(state).await;
+}
+
+/// Lets services go on that were frozen for a backup when the panel stopped.
+pub async fn recover_backups(state: AppState) {
+    backups::recover(state).await;
 }
 
 /// Does what people scheduled. Runs until the panel stops.
@@ -105,6 +156,7 @@ pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/health", get(health))
         .route("/api/session", get(auth::status))
+        .route("/api/logo", get(branding::logo))
         .route("/api/setup", post(users::setup))
         .route("/api/signup", post(users::sign_up))
         .route("/api/login", post(auth::login))
@@ -125,7 +177,20 @@ pub fn router(state: AppState) -> Router {
         .route("/api/settings/signup", put(mail::set_signup))
         .route("/api/settings/smtp", put(mail::set_smtp))
         .route("/api/settings/smtp/test", post(mail::test))
-        .route("/api/services/{id}/terminal", post(terminal::ticket))
+        .route("/api/settings/captcha", put(captcha::set))
+        .route("/api/settings/name", put(branding::set_name))
+        .route(
+            "/api/settings/logo",
+            put(branding::set_logo).delete(branding::remove_logo),
+        )
+        .route("/api/buckets", get(buckets::list).post(buckets::create))
+        .route("/api/buckets/{id}", delete(buckets::remove))
+        .route("/api/nodes/{id}/bucket", put(buckets::choose))
+        .route(
+            "/api/services/{id}/members",
+            get(members::list).put(members::set),
+        )
+        .route("/api/services/{id}/members/{user}", delete(members::remove))
         .route("/api/keys", get(api_keys::list).post(api_keys::create))
         .route("/api/keys/{id}", delete(api_keys::remove))
         .route_layer(middleware::from_fn(auth::require_person));
@@ -144,62 +209,35 @@ pub fn router(state: AppState) -> Router {
         .route("/api/activity", get(activity::list))
         .route("/api/templates", get(templates::list))
         .route("/api/services", post(services::create))
-        .route(
-            "/api/services/{id}",
-            get(services::show).delete(services::remove),
-        )
+        .route("/api/services/{id}", delete(services::remove))
         .route("/api/services/{id}/access", put(services::set_access))
         .route("/api/services/{id}/settings", put(services::set_settings))
         .route("/api/services/{id}/source", put(services::set_source))
         .route("/api/services/{id}/deploy", post(services::deploy))
-        .route("/api/services/{id}/start", post(services::start))
         .route("/api/services/{id}/reinstall", post(services::reinstall))
-        .route(
-            "/api/services/{id}/databases",
-            get(databases::list).post(databases::create),
-        )
-        .route(
-            "/api/services/{id}/databases/{database}",
-            delete(databases::remove),
-        )
-        .route(
-            "/api/services/{id}/files",
-            get(files::list).delete(files::remove),
-        )
-        .route(
-            "/api/services/{id}/files/text",
-            get(files::read).put(files::write),
-        )
-        .route("/api/services/{id}/files/folder", post(files::make_folder))
-        .route("/api/services/{id}/files/rename", post(files::rename))
-        .route(
-            "/api/services/{id}/files/content",
-            get(files::download)
-                .post(files::upload)
-                .layer(DefaultBodyLimit::disable()),
-        )
-        .route(
-            "/api/services/{id}/schedules",
-            get(schedules::list).post(schedules::create),
-        )
-        .route(
-            "/api/services/{id}/schedules/{schedule}",
-            delete(schedules::remove),
-        )
-        .route("/api/services/{id}/command", post(services::command))
         .route("/api/services/{id}/move", post(services::move_to))
         .route("/api/services/{id}/suspend", post(services::suspend))
         .route("/api/services/{id}/unsuspend", post(services::unsuspend))
-        .route("/api/services/{id}/stop", post(services::stop))
-        .route("/api/services/{id}/restart", post(services::restart))
-        .route("/api/services/{id}/logs", get(services::logs))
         .route_layer(middleware::from_fn(auth::require_admin));
+
+    // What an admin can let others do with a service.
+    let members = Router::new()
+        .merge(allowed(&state, members::SEE, seeing()))
+        .merge(allowed(&state, "power", power()))
+        .merge(allowed(&state, "console", console()))
+        .merge(allowed(&state, "files", service_files()))
+        .merge(allowed(&state, "software", software()))
+        .merge(allowed(&state, "backups", service_backups()))
+        .merge(allowed(&state, "schedules", service_schedules()))
+        .merge(allowed(&state, "databases", service_databases()))
+        .merge(allowed(&state, "activity", service_activity()));
 
     let panel = Router::new()
         .route("/api/server", get(server::show))
         .route("/api/nodes", get(nodes::list))
         .route("/api/services", get(services::list))
         .merge(admin)
+        .merge(members)
         .route_layer(middleware::from_fn(auth::require_confirmed));
 
     // Your own account, which also has to work while its email isn't confirmed yet.
@@ -226,6 +264,114 @@ pub fn router(state: AppState) -> Router {
         .merge(private)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Only lets accounts through that have this permission for the service.
+fn allowed(state: &AppState, need: &'static str, routes: Router<AppState>) -> Router<AppState> {
+    routes.route_layer(middleware::from_fn_with_state(
+        (state.clone(), need),
+        members::require,
+    ))
+}
+
+fn seeing() -> Router<AppState> {
+    Router::new().route("/api/services/{id}", get(services::show))
+}
+
+fn power() -> Router<AppState> {
+    Router::new()
+        .route("/api/services/{id}/start", post(services::start))
+        .route("/api/services/{id}/stop", post(services::stop))
+        .route("/api/services/{id}/restart", post(services::restart))
+}
+
+fn console() -> Router<AppState> {
+    Router::new()
+        .route("/api/services/{id}/terminal", post(terminal::ticket))
+        .route_layer(middleware::from_fn(auth::require_person))
+        .route("/api/services/{id}/logs", get(services::logs))
+        .route("/api/services/{id}/command", post(services::command))
+}
+
+fn service_files() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/services/{id}/files",
+            get(files::list).delete(files::remove),
+        )
+        .route(
+            "/api/services/{id}/files/text",
+            get(files::read).put(files::write),
+        )
+        .route("/api/services/{id}/files/folder", post(files::make_folder))
+        .route("/api/services/{id}/files/rename", post(files::rename))
+        .route(
+            "/api/services/{id}/files/content",
+            get(files::download)
+                .post(files::upload)
+                .layer(DefaultBodyLimit::disable()),
+        )
+}
+
+fn software() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/services/{id}/software",
+            get(addons::show).put(addons::set_software),
+        )
+        .route("/api/services/{id}/software/search", get(addons::search))
+        .route(
+            "/api/services/{id}/software/modpack",
+            post(addons::set_modpack),
+        )
+        .route(
+            "/api/services/{id}/software/addons",
+            post(addons::install).delete(addons::remove),
+        )
+}
+
+fn service_backups() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/services/{id}/backups",
+            get(backups::list).post(backups::create),
+        )
+        .route(
+            "/api/services/{id}/backups/{backup}",
+            get(backups::download).delete(backups::remove),
+        )
+        .route(
+            "/api/services/{id}/backups/{backup}/restore",
+            post(backups::restore),
+        )
+}
+
+fn service_schedules() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/services/{id}/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route(
+            "/api/services/{id}/schedules/{schedule}",
+            delete(schedules::remove),
+        )
+}
+
+fn service_databases() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/services/{id}/databases",
+            get(databases::list).post(databases::create),
+        )
+        .route(
+            "/api/services/{id}/databases/{database}",
+            delete(databases::remove),
+        )
+}
+
+fn service_activity() -> Router<AppState> {
+    Router::new().route("/api/services/{id}/activity", get(activity::of_service))
 }
 
 async fn health() -> Json<serde_json::Value> {

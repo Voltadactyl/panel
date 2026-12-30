@@ -158,6 +158,7 @@ struct Row {
     username: String,
     known_hosts: String,
     services: i64,
+    bucket_id: Option<i64>,
 }
 
 impl Row {
@@ -173,7 +174,7 @@ impl Row {
 
 async fn all(db: &PgPool) -> Result<Vec<Row>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT id, name, host, port, username, known_hosts,
+        "SELECT id, name, host, port, username, known_hosts, bucket_id,
                 (SELECT count(*) FROM services WHERE node_id = nodes.id) AS services
          FROM nodes ORDER BY host IS NOT NULL, name",
     )
@@ -194,6 +195,8 @@ pub struct Node {
     /// Only for admins, like everything below.
     address: Option<String>,
     docker_version: Option<String>,
+    /// The bucket for new backups. Nothing means the node itself.
+    bucket_id: Option<i64>,
     error: Option<String>,
 }
 
@@ -230,6 +233,7 @@ pub async fn list(
             local: row.host.is_none(),
             online,
             services: row.services,
+            bucket_id: row.bucket_id.filter(|_| user.is_admin),
             cpus: info.ncpu,
             memory: info.mem_total,
             address: address.filter(|_| user.is_admin),
@@ -352,7 +356,7 @@ pub async fn remove(
         .await
         .map_err(|error| match error.as_database_error() {
             Some(db) if db.is_foreign_key_violation() => {
-                ApiError::Conflict("This node still has services. Remove those first.")
+                ApiError::Conflict("This node still has services or backups. Remove those first.")
             }
             _ => error.into(),
         })?;

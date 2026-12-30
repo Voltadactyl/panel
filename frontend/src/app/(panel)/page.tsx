@@ -57,23 +57,17 @@ async function Services() {
           <p className="mt-2 max-w-md text-muted-foreground">
             {isAdmin
               ? "Add a database, an app from a template, or your own Docker image."
-              : "Services appear here once an admin adds them."}
+              : "Services appear here once an admin gives you access to them."}
           </p>
         </div>
       ) : (
-        <ServiceTable services={result.data} isAdmin={isAdmin} />
+        <ServiceTable services={result.data} />
       )}
     </>
   )
 }
 
-function ServiceTable({
-  services,
-  isAdmin,
-}: {
-  services: Service[]
-  isAdmin: boolean
-}) {
+function ServiceTable({ services }: { services: Service[] }) {
   const manyNodes = services.some((service) => service.node)
 
   return (
@@ -95,16 +89,12 @@ function ServiceTable({
         {services.map((service) => (
           <TableRow key={service.id} className="hover:bg-transparent">
             <TableCell className="py-4 pl-0 font-semibold whitespace-normal break-words">
-              {isAdmin ? (
-                <Link
-                  href={`/services/${service.id}`}
-                  className="rounded-sm underline decoration-border decoration-2 underline-offset-4 outline-none hover:decoration-primary focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  {service.name}
-                </Link>
-              ) : (
-                service.name
-              )}
+              <Link
+                href={`/services/${service.id}`}
+                className="rounded-sm underline decoration-border decoration-2 underline-offset-4 outline-none hover:decoration-primary focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                {service.name}
+              </Link>
             </TableCell>
             <TableCell>
               <ServiceStatus status={service.status} />

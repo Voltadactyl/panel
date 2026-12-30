@@ -201,8 +201,11 @@ export function Choice({
         name={name}
         value={value}
         required={required}
-        defaultChecked={values ? values[name] === value : defaultChecked}
-        className="mt-0.5 size-4 accent-primary"
+        defaultChecked={
+          // Several with the same name are separated by commas.
+          values ? !!values[name]?.split(",").includes(value) : defaultChecked
+        }
+        className="mt-0.5 size-4 shrink-0 accent-primary"
       />
       <span>
         <span className="font-medium">{label}</span>

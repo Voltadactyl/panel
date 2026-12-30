@@ -6,6 +6,8 @@ export type ServiceStatus =
   | "removing"
   | "moving"
   | "reinstalling"
+  | "backing_up"
+  | "restoring"
   | "suspended"
   | "stopped"
   | "crashing"
@@ -27,6 +29,17 @@ export type Service = {
   error?: string
 }
 
+/** What an admin can let someone do with a service. */
+export type Permission =
+  | "console"
+  | "power"
+  | "files"
+  | "software"
+  | "backups"
+  | "schedules"
+  | "databases"
+  | "activity"
+
 export type ServiceDetails = Service & {
   node_id: number
   node_host: string | null
@@ -47,6 +60,10 @@ export type ServiceDetails = Service & {
   /** What was chosen for a game. */
   settings: Record<string, string>
   can_have_domain: boolean
+  permissions: (Permission | "admin")[]
+  /** Nothing means it's your own image or repository. */
+  kind: "database" | "app" | "game" | null
+  has_software: boolean
   connection: { label: string; value: string; secret: boolean }[]
 }
 
@@ -97,6 +114,8 @@ export type Node = {
   memory: number | null
   address: string | null
   docker_version: string | null
+  /** Where new backups go. Nothing means the node itself. */
+  bucket_id: number | null
   error: string | null
 }
 
@@ -118,7 +137,7 @@ export type Schedule = {
   id: number
   cron: string
   timezone: string
-  action: "start" | "stop" | "restart" | "command"
+  action: "start" | "stop" | "restart" | "command" | "backup"
   /** What to send, for the action "command". */
   command: string | null
   last_run_at: number | null
@@ -191,10 +210,88 @@ export type Person = {
 
 export type Account = Person & { created_at: number }
 
+/** What a panel shows instead of Voltadactyl's own name and logo. */
+export type Brand = { name: string; logo: string | null }
+
+export type Captcha = {
+  provider: "turnstile" | "hcaptcha" | "recaptcha"
+  site_key: string
+}
+
+export type Member = {
+  user_id: number
+  username: string
+  first_name: string
+  last_name: string
+  permissions: Permission[]
+}
+
+export type Backup = {
+  id: number
+  automatic: boolean
+  size: number | null
+  error: string | null
+  bucket: string | null
+  node: string
+  created_at: number
+  finished: boolean
+}
+
+/** Storage that works like Amazon S3. */
+export type Bucket = {
+  id: number
+  endpoint: string
+  region: string
+  bucket: string
+  access_key: string
+  backups: number
+}
+
+export type AddonSource = "modrinth" | "hangar" | "spigot"
+
+/** What a Minecraft server runs, and what's installed on it. */
+export type Software = {
+  current: {
+    type: string
+    version: string
+    types: [value: string, label: string][]
+  } | null
+  /** Nothing if it takes neither. */
+  kind: "plugin" | "mod" | null
+  sources: AddonSource[]
+  game_version: string | null
+  modpack: string | null
+  installed: ({ file: string; size: number } & Partial<{
+    source: AddonSource
+    project: string
+    name: string
+    version: string
+  }>)[]
+  problem: string | null
+}
+
+/** A page of plugins, mods or modpacks to install. */
+export type Addons = {
+  results: {
+    project: string
+    name: string
+    description: string
+    author: string | null
+    icon: string | null
+    downloads: number
+    url: string
+    /** It can only be downloaded on its own website. */
+    external: boolean
+  }[]
+  has_more: boolean
+}
+
 export type SessionStatus = {
   setup_required: boolean
   signup_enabled: boolean
   email_enabled: boolean
+  brand: Brand
+  captcha: Captcha | null
   user: (Person & { must_confirm_email: boolean }) | null
 }
 
@@ -223,14 +320,15 @@ export async function api<T>(
 ): Promise<Result<T>> {
   const base = process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"
   const headers = new Headers()
-  if (init?.body) headers.set("Content-Type", "application/json")
+  const file = init?.body instanceof Blob ? init.body : undefined
+  if (init?.body && !file) headers.set("Content-Type", "application/json")
   if (init?.token) headers.set("Authorization", `Bearer ${init.token}`)
   let response: Response
   try {
     response = await fetch(`${base}/api${path}`, {
       method: init?.method,
       headers,
-      body: init?.body ? JSON.stringify(init.body) : undefined,
+      body: file ?? (init?.body ? JSON.stringify(init.body) : undefined),
       cache: "no-store",
     })
   } catch {

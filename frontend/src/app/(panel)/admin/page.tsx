@@ -3,15 +3,20 @@ import { Suspense } from "react"
 
 import {
   removeAccount,
+  removeLogo,
+  saveBrandName,
   saveSmtp,
   sendTestEmail,
   setAdmin,
   setSignup,
+  turnOffCaptcha,
 } from "@/app/actions"
 import { ActionButton } from "@/components/action-button"
-import { ActionForm } from "@/components/action-form"
+import { ActionForm, Field } from "@/components/action-form"
 import { AddAccountDialog } from "@/components/add-account-dialog"
+import { CaptchaSettings } from "@/components/captcha-settings"
 import { LoadError } from "@/components/load-error"
+import { LogoForm } from "@/components/logo-form"
 import { RemoveButton } from "@/components/remove-button"
 import { Section } from "@/components/section"
 import { SmtpFields } from "@/components/smtp-fields"
@@ -23,7 +28,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { Account, PanelSettings } from "@/lib/api"
+import type { Account, Brand, Captcha, PanelSettings } from "@/lib/api"
+import { logoUrl } from "@/lib/brand"
 import { authedApi, getSession } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Admin" }
@@ -59,7 +65,9 @@ async function AdminPanel() {
       </div>
       <Accounts accounts={accounts.data} currentId={session.data.user?.id} />
       <div className="mt-12">
+        <BrandSection {...session.data.brand} />
         <SignupSection {...settings.data} />
+        <CaptchaSection captcha={session.data.captcha} />
         <EmailSection smtp={settings.data.smtp} />
       </div>
     </>
@@ -133,6 +141,64 @@ function Accounts({
         ))}
       </TableBody>
     </Table>
+  )
+}
+
+function BrandSection(brand: Brand) {
+  return (
+    <Section
+      title="Name and logo"
+      description="What people see at the top of the panel, on the login page and in the browser's tab."
+    >
+      <ActionForm
+        action={saveBrandName}
+        submitLabel="Save name"
+        savedMessage="Saved"
+        className="mb-8"
+      >
+        <Field
+          label="Name"
+          name="name"
+          maxLength={24}
+          autoComplete="off"
+          placeholder="Voltadactyl"
+          defaultValue={brand.name}
+        />
+      </ActionForm>
+      <div className="mb-5 flex items-center gap-4">
+        <span className="rounded-md bg-ink p-2">
+          {/* eslint-disable-next-line @next/next/no-img-element -- small icon, nothing to optimise */}
+          <img
+            src={logoUrl(brand)}
+            alt="The current logo"
+            width={64}
+            height={64}
+            className="size-16 object-contain"
+          />
+        </span>
+        {brand.logo && (
+          <ActionButton action={removeLogo} label="Use the normal logo" />
+        )}
+      </div>
+      <LogoForm />
+    </Section>
+  )
+}
+
+function CaptchaSection({ captcha }: { captcha: Captcha | null }) {
+  return (
+    <Section
+      title="Captcha"
+      description="Keeps bots from guessing passwords and signing up. Get the keys for free from one of these providers."
+    >
+      {captcha && (
+        <div className="mb-6">
+          <p className="mb-3 font-semibold">The captcha is on</p>
+          <ActionButton action={turnOffCaptcha} label="Turn off" />
+        </div>
+      )}
+      <CaptchaSettings current={captcha} />
+    </Section>
   )
 }
 

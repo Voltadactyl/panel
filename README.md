@@ -52,20 +52,27 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token, which is stored unencrypted in the panel's database.
 - **Console:** shows a service's output live, and can switch to a shell inside its container. Game servers also have a box to send commands.
 - **Files:** browse, edit, upload and download a service's files, also while it's stopped. For large uploads, turn on SFTP (see [Deploy on Dokploy](#deploy-on-dokploy)) and use the address on the service's **Files** page with your panel password. The first time, the panel builds a small helper image for this on the node.
+- **Software:** change a Minecraft server's type and version, and install plugins, mods and modpacks from Modrinth, Hangar and SpigotMC. Modpacks come from Modrinth and change the server's type and version, so back up first.
+- **Backups:** make, download and restore copies of a service's data. A Minecraft server keeps running while one is made, and other services freeze for a moment. You can make 10 per service, and the panel keeps the newest 7 that a schedule made. They stay on the service's node, unless you add an S3 bucket under **Admin**, **Storage** and choose it on the node's page. The bucket's keys are stored unencrypted in the panel's database.
+- **Users:** give accounts that aren't admins access to a service, and choose what they can do with it. They don't see other services.
 - **Limits:** each service can have a memory, CPU and disk limit. The panel measures disk space every minute and stops a service that uses more, so it can go over for a moment. Builds don't count towards the limits.
 - **Between services:** services on the same node share a private network and connect using each other's names.
 - **Domains:** apps and your own images can have a domain with HTTPS. This uses the proxy that comes with Dokploy, so it needs Dokploy on the server the service runs on. Point the domain to that server with an A record first.
 - **Public ports:** any service can also have a port that's open to the whole internet, without HTTPS. Without a domain or a public port, a service is private.
 - **Databases:** a service can get its own databases, with their own user, on a PostgreSQL, MySQL or MariaDB service of the same node. Add them on its **Databases** page.
-- **Schedules:** the panel can start, stop or restart a service, or send a game server a command, every hour, day or week or at other times with cron.
-- **Suspend and reinstall:** a suspended service can't run, but keeps its data. Reinstalling deletes its data and keeps its settings and passwords.
-- **Data:** removing a service permanently deletes its data. The panel doesn't make backups.
+- **Schedules:** the panel can start, stop, restart or back up a service, or send a game server a command, every hour, day or week or at other times with cron.
+- **Suspend and reinstall:** a suspended service can't run, but keeps its data. Reinstalling deletes its data and keeps its settings, passwords and backups.
+- **Data:** removing a service permanently deletes its data and its backups.
 
 The panel controls Docker through `/var/run/docker.sock`, so **an admin account has full control over the server**. Only make people you trust with that admins. Service passwords are stored unencrypted in the panel's database.
 
 ## Activity
 
-Admins can see who did what in the last 90 days under **Admin**, **Activity**, including what the panel did by itself, such as deploying a new commit.
+Admins can see who did what in the last 90 days under **Admin**, **Activity**, including what the panel did by itself, such as deploying a new commit. Each service also has its own **Activity** page.
+
+## Name, logo and captcha
+
+Under **Admin** you can give the panel your own name and logo, and protect login and sign-up with Cloudflare Turnstile, hCaptcha or Google reCAPTCHA v2. If the captcha ever stops working and keeps you out, set `VOLTADACTYL_CAPTCHA=off` in the panel's environment and deploy it again.
 
 ## API
 
@@ -87,6 +94,7 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 | `POST /api/services/{id}/move` | Moves it, such as `{"node_id": 2, "public_port": 25565}` |
 | `POST /api/services/{id}/databases` | Adds a database, such as `{"host_id": 3, "name": "luckperms"}`. `GET` lists them with their passwords. |
 | `POST /api/services/{id}/schedules` | Adds a schedule, such as `{"cron": "0 4 * * *", "timezone": "Europe/Amsterdam", "action": "restart"}`. `GET` lists them. |
+| `POST /api/services/{id}/backups` | Makes a backup. `GET` lists them, and `GET /api/services/{id}/backups/{backup}` downloads one. |
 | `PUT /api/services/{id}/settings` | Sets its limits, such as `{"memory_mb": 512, "cpus": 1, "disk_mb": 2000}`. Limits you leave out are removed. |
 | `DELETE /api/services/{id}` | Removes it with all of its data |
 | `GET /api/templates` | Lists what you can add |
@@ -99,7 +107,7 @@ Send JSON with `Content-Type: application/json`. Errors come back as `{"error": 
 
 Assistants that support MCP can manage services through `https://panel.example.com/api/mcp` (Streamable HTTP), with an API key in the header `Authorization: Bearer volta_...`. Assistants that can only log in with OAuth don't work yet.
 
-They can add, start, stop and restart services, send commands, read logs, change files and manage schedules. They can't remove services, and passwords in a service's settings are hidden, but they can read any file of a service. Use a read-only key if an assistant should only look.
+They can add, start, stop and restart services, send commands, read logs, change files, make backups and manage schedules. They can't remove services, and passwords in a service's settings are hidden, but they can read any file of a service. Use a read-only key if an assistant should only look.
 
 ## Nodes
 

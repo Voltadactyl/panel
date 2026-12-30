@@ -20,6 +20,8 @@ use crate::{
     AppState,
     activity::Log,
     api_keys::{self, UsedKey},
+    branding::{self, Brand},
+    captcha,
     error::ApiError,
     mail, users,
 };
@@ -190,19 +192,6 @@ pub fn random_hex(bytes: usize) -> Result<String, ApiError> {
     Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Whether this session is still valid and still belongs to an admin.
-pub async fn is_admin_session(db: &PgPool, token_hash: &[u8]) -> bool {
-    sqlx::query_scalar(
-        "SELECT is_admin AND NOT must_confirm_email
-         FROM sessions JOIN users ON users.id = sessions.user_id
-         WHERE token_hash = $1 AND expires_at > now()",
-    )
-    .bind(token_hash)
-    .fetch_optional(db)
-    .await
-    .is_ok_and(|admin| admin.unwrap_or(false))
-}
-
 pub fn token_hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
@@ -260,6 +249,8 @@ pub struct SessionStatus {
     setup_required: bool,
     signup_enabled: bool,
     email_enabled: bool,
+    brand: Brand,
+    captcha: Option<captcha::Shown>,
     user: Option<CurrentUser>,
 }
 
@@ -271,6 +262,8 @@ pub async fn status(
     Ok(Json(SessionStatus {
         signup_enabled: available.signup,
         email_enabled: available.email,
+        brand: branding::load(&state.db).await?,
+        captcha: captcha::shown(&state.db).await?,
         setup_required: users::setup_required(&state.db).await?,
         user: find_user(&state.db, &headers).await?,
     }))
@@ -281,6 +274,7 @@ pub struct Credentials {
     /// A username or an email address. Usernames can't contain an @, so they never clash.
     username: String,
     password: String,
+    captcha: Option<String>,
 }
 
 pub async fn login(
@@ -292,6 +286,7 @@ pub async fn login(
     if credentials.password.len() > MAX_PASSWORD_BYTES {
         return Err(WRONG);
     }
+    captcha::check(&state, credentials.captcha.as_deref()).await?;
     let found: Option<(i64, String, String)> = sqlx::query_as(
         "SELECT id, username, password_hash FROM users WHERE username = $1 OR email = $1",
     )

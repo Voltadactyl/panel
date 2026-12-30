@@ -3,9 +3,9 @@ import Link from "next/link"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 
-import { addAllocations, removeAllocation } from "@/app/actions"
+import { addAllocations, chooseBucket, removeAllocation } from "@/app/actions"
 import { ActionButton } from "@/components/action-button"
-import { ActionForm, Field } from "@/components/action-form"
+import { ActionForm, Field, SelectField } from "@/components/action-form"
 import { LoadError } from "@/components/load-error"
 import { StatusDot } from "@/components/service-status"
 import {
@@ -16,7 +16,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { Allocation, Node } from "@/lib/api"
+import type { Allocation, Bucket, Node } from "@/lib/api"
 import { authedApi } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Node" }
@@ -43,9 +43,10 @@ export default function NodePage({ params }: Props) {
 
 async function Content({ params }: Props) {
   const id = Number((await params).id)
-  const [nodes, allocations] = await Promise.all([
+  const [nodes, allocations, buckets] = await Promise.all([
     authedApi<Node[]>("/nodes"),
     authedApi<Allocation[]>("/allocations"),
+    authedApi<Bucket[]>("/buckets"),
   ])
   if (!nodes.ok) return <LoadError message={nodes.error} />
   if (!allocations.ok) return <LoadError message={allocations.error} />
@@ -66,6 +67,35 @@ async function Content({ params }: Props) {
           </span>
         )}
       </p>
+
+      <h2 className="text-xl font-bold">Backups</h2>
+      <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+        Where new backups of this node&apos;s services go. Add S3 buckets under{" "}
+        <Link href="/admin/storage" className="underline underline-offset-4">
+          Storage
+        </Link>
+        .
+      </p>
+      <ActionForm
+        action={chooseBucket.bind(null, id)}
+        submitLabel="Save"
+        savedMessage="Saved"
+        className="mb-12 max-w-md"
+      >
+        <SelectField
+          label="Keep them"
+          name="bucket_id"
+          defaultValue={String(node.bucket_id ?? "")}
+        >
+          <option value="">On the node itself</option>
+          {buckets.ok &&
+            buckets.data.map(({ id, bucket, endpoint }) => (
+              <option key={id} value={id}>
+                In {bucket} ({new URL(endpoint).hostname})
+              </option>
+            ))}
+        </SelectField>
+      </ActionForm>
 
       <h2 className="text-xl font-bold">Allocations</h2>
       <p className="mt-1 mb-6 max-w-xl text-muted-foreground">

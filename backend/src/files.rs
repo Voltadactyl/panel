@@ -14,7 +14,7 @@ use axum::{
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
 use russh_sftp::{
-    client::{SftpSession, error::Error},
+    client::{SftpSession, error::Error, fs::File},
     protocol::{FileType, OpenFlags, StatusCode as SftpStatus},
 };
 use serde::{Deserialize, Serialize};
@@ -28,15 +28,15 @@ const MOST_TEXT: u64 = 1024 * 1024;
 const NOT_THERE: ApiError = ApiError::NotFound("This file or folder no longer exists.");
 
 /// A connection to the files of a service.
-struct Files {
-    sftp: SftpSession,
+pub struct Files {
+    pub sftp: SftpSession,
     /// The folders whose contents are kept, with the most important one first.
     folders: Vec<String>,
     service: String,
 }
 
 impl Files {
-    async fn open(state: &AppState, id: i64) -> Result<Self, ApiError> {
+    pub async fn open(state: &AppState, id: i64) -> Result<Self, ApiError> {
         let place = services::files(state, id).await?;
         let (stream, folders) = docker::open_files(&place.docker, &place.container)
             .await
@@ -67,6 +67,49 @@ impl Files {
         Ok(path)
     }
 
+    /// Writes a file, and only replaces the one that's there once that worked.
+    pub async fn save(
+        &self,
+        path: &str,
+        write: impl AsyncFnOnce(&mut File) -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        let partial = format!("{path}.upload");
+        let save = async {
+            let mut file = self.sftp.create(&partial).await.map_err(explain)?;
+            write(&mut file).await?;
+            file.close().await.map_err(ApiError::internal)?;
+            let replaced = self.sftp.posix_rename(&partial, path).await;
+            match replaced.map_err(explain)? {
+                true => Ok(()),
+                false => Err(ApiError::internal("the files helper can't replace files")),
+            }
+        };
+        let saved = save.await;
+        if saved.is_err() {
+            let _ = self.sftp.remove_file(&partial).await;
+        }
+        saved
+    }
+
+    /// The normal files in a folder with their sizes, or nothing if it isn't there.
+    pub async fn sizes(&self, folder: &str) -> Vec<(String, u64)> {
+        let Ok(found) = self.sftp.read_dir(folder).await else {
+            return Vec::new();
+        };
+        found
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| (entry.file_name(), entry.metadata().size.unwrap_or(0)))
+            .collect()
+    }
+
+    /// The first part of a file, or nothing if it isn't there.
+    pub async fn start_of(&self, path: &str, most: u64) -> Option<String> {
+        let file = self.sftp.open(path).await.ok()?;
+        let mut bytes = Vec::new();
+        file.take(most).read_to_end(&mut bytes).await.ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Shortens a path for the activity log.
     fn target(&self, path: &str) -> String {
         format!("{path} of {}", self.service)
@@ -90,7 +133,7 @@ fn clean(path: &str, folders: &[String]) -> Option<String> {
     inside.then_some(path)
 }
 
-fn explain(error: Error) -> ApiError {
+pub fn explain(error: Error) -> ApiError {
     match &error {
         Error::Status(status) => match status.status_code {
             SftpStatus::NoSuchFile => NOT_THERE,
@@ -405,27 +448,18 @@ pub async fn upload(
             "A folder or something else with this name already exists.",
         ));
     }
-    // An upload that's cut short leaves the old file alone.
-    let partial = format!("{path}.upload");
-    let save = async {
-        let mut file = files.sftp.create(&partial).await.map_err(explain)?;
-        let mut body = StreamReader::new(body.into_data_stream().map_err(io::Error::other));
-        tokio::io::copy_buf(&mut body, &mut file)
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error, "an upload failed");
-                ApiError::Invalid("The upload was cut short. Try again.")
-            })?;
-        file.close().await.map_err(ApiError::internal)?;
-        let replaced = files.sftp.posix_rename(&partial, &path).await;
-        replaced.map_err(explain)?;
-        Ok(())
-    };
-    let saved: Result<(), ApiError> = save.await;
-    if let Err(error) = saved {
-        let _ = files.sftp.remove_file(&partial).await;
-        return Err(error);
-    }
+    let mut body = StreamReader::new(body.into_data_stream().map_err(io::Error::other));
+    files
+        .save(&path, async |file| {
+            tokio::io::copy_buf(&mut body, file)
+                .await
+                .map(drop)
+                .map_err(|error| {
+                    tracing::warn!(%error, "an upload failed");
+                    ApiError::Invalid("The upload was cut short. Try again.")
+                })
+        })
+        .await?;
     log.write("Uploaded", &files.target(&path)).await;
     Ok(StatusCode::CREATED)
 }

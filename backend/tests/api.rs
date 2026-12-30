@@ -1,13 +1,16 @@
-use std::{mem::take, time::Duration};
+use std::{mem::take, process::Command, sync::Arc, time::Duration};
 
 use axum::{
-    Router,
+    Form, Json, Router,
     body::Body,
+    extract::{Path, Query},
     http::{Method, Request, StatusCode, header},
+    routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha512};
 use sqlx::PgPool;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -17,7 +20,9 @@ use tokio::{
 };
 use tokio_tungstenite::connect_async;
 use tower::ServiceExt;
-use voltadactyl::{AppState, router, serve_sftp_on, watch_disks, watch_schedules};
+use voltadactyl::{
+    AppState, Sites, recover_backups, router, serve_sftp_on, watch_disks, watch_schedules,
+};
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -410,8 +415,7 @@ async fn only_admins_manage_services(db: PgPool) {
     .unwrap();
 
     let (status, services) = sam.get("/api/services").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(services[0]["name"], "web");
+    assert_eq!((status, services), (StatusCode::OK, json!([])));
 
     let new = json!({ "name": "db", "template": "postgres" });
     assert_eq!(
@@ -1903,4 +1907,461 @@ async fn accounts_from_the_first_version_keep_working(db: PgPool) {
         .await
         .unwrap();
     assert!(!blocked);
+}
+
+#[sqlx::test]
+async fn members_only_do_what_they_may(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let (_, account_of_sam) = admin.post("/api/users", account("sam")).await;
+    let sam = admin.login("sam").await;
+    sqlx::query(
+        "INSERT INTO services (name, image, port, container, node_id)
+         SELECT name, 'nginx', 80, name, id
+         FROM (SELECT id FROM nodes) nodes, unnest(ARRAY['web', 'secret']) name",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let members = "/api/services/1/members";
+    for (wrong, expected) in [
+        (("nobody", "power"), StatusCode::UNPROCESSABLE_ENTITY),
+        (("sam", "everything"), StatusCode::UNPROCESSABLE_ENTITY),
+        (("admin", "power"), StatusCode::CONFLICT),
+    ] {
+        let new = json!({ "username": wrong.0, "permissions": [wrong.1] });
+        assert_eq!(admin.put(members, new).await.0, expected, "{wrong:?}");
+    }
+    let new = json!({ "username": "SAM@example.com", "permissions": ["schedules", "activity"] });
+    let (status, body) = admin.put(members, new).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let (_, services) = sam.get("/api/services").await;
+    assert_eq!(services.as_array().unwrap().len(), 1);
+    assert_eq!(services[0]["name"], "web");
+    let (status, service) = sam.get("/api/services/1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(service["permissions"], json!(["schedules", "activity"]));
+    assert_eq!(service["variables"], Value::Null);
+    assert_eq!(service["connection"], json!([]));
+
+    for (path, expected) in [
+        ("1/schedules", StatusCode::OK),
+        ("1/activity", StatusCode::OK),
+        ("1/logs", StatusCode::FORBIDDEN),
+        ("1/files", StatusCode::FORBIDDEN),
+        ("1/files/content?path=/data/x", StatusCode::FORBIDDEN),
+        ("1/backups", StatusCode::FORBIDDEN),
+        ("1/backups/1", StatusCode::FORBIDDEN),
+        ("1/databases", StatusCode::FORBIDDEN),
+        ("1/software", StatusCode::FORBIDDEN),
+        ("1/members", StatusCode::FORBIDDEN),
+        ("2", StatusCode::FORBIDDEN),
+        ("2/schedules", StatusCode::FORBIDDEN),
+        ("x/schedules", StatusCode::FORBIDDEN),
+    ] {
+        let (status, _) = sam.get(&format!("/api/services/{path}")).await;
+        assert_eq!(status, expected, "{path}");
+    }
+    for path in [
+        "start", "stop", "command", "terminal", "deploy", "suspend", "backups",
+    ] {
+        let uri = format!("/api/services/1/{path}");
+        let (status, _) = sam.post(&uri, json!({ "command": "x" })).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(sam.delete("/api/services/1").await, StatusCode::FORBIDDEN);
+
+    // A schedule can't do more than they can do themselves.
+    let stop = json!({ "cron": "0 4 * * *", "action": "stop" });
+    let schedules = "/api/services/1/schedules";
+    let (status, _) = sam.post(schedules, stop.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let new = json!({ "username": "sam", "permissions": ["schedules", "power", "activity"] });
+    admin.put(members, new).await;
+    assert_eq!(sam.post(schedules, stop).await.0, StatusCode::CREATED);
+    let (_, list) = admin.get(members).await;
+    assert_eq!(
+        list[0]["permissions"],
+        json!(["power", "schedules", "activity"])
+    );
+
+    // The activity only has what's about this service.
+    let (_, page) = sam.get("/api/services/1/activity").await;
+    let entries = page["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{page}");
+    assert_eq!(entries[0]["username"], "sam");
+
+    // Nothing remains once they're removed.
+    let one = format!("{members}/{}", account_of_sam["id"]);
+    assert_eq!(admin.delete(&one).await, StatusCode::NO_CONTENT);
+    assert_eq!(sam.get("/api/services/1").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(sam.get("/api/services").await.1, json!([]));
+}
+
+/// Serves something on a free port, and returns its address.
+async fn site(routes: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, routes).await });
+    address
+}
+
+#[sqlx::test]
+async fn a_captcha_guards_login_and_sign_up(db: PgPool) {
+    let mut state = AppState::new(db).await.unwrap();
+    let verify = post(|Form(form): Form<Value>| async move {
+        let error = match (form["secret"].as_str(), form["response"].as_str()) {
+            (Some("right"), Some("good")) => return Json(json!({ "success": true })),
+            (Some("right"), _) => "invalid-input-response",
+            _ => "invalid-input-secret",
+        };
+        Json(json!({ "success": false, "error-codes": [error] }))
+    });
+    let address = site(Router::new().route("/", verify)).await;
+    state.sites = Arc::new(Sites {
+        captcha: [("turnstile".to_owned(), address)].into(),
+        ..Sites::default()
+    });
+    let admin = Client::with(&state).set_up().await;
+    assert_eq!(admin.get("/api/session").await.1["captcha"], Value::Null);
+
+    // Keys that don't work would lock everyone out.
+    let uri = "/api/settings/captcha";
+    let keys = |secret: &str, answer: &str| json!({ "provider": "turnstile", "site_key": "public", "secret": secret, "captcha": answer });
+    for (secret, answer) in [("wrong", "good"), ("right", "bad"), ("right", "")] {
+        let (status, _) = admin.put(uri, keys(secret, answer)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (_, session) = admin.get("/api/session").await;
+    assert_eq!(session["captcha"], Value::Null);
+    let (status, body) = admin.put(uri, keys("right", "good")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let visitor = Client::with(&state);
+    let (_, session) = visitor.get("/api/session").await;
+    let shown = json!({ "provider": "turnstile", "site_key": "public" });
+    assert_eq!(session["captcha"], shown);
+
+    let mut login = account("admin");
+    let (status, _) = visitor.post("/api/login", login.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    login["captcha"] = json!("good");
+    assert_eq!(visitor.post("/api/login", login).await.0, StatusCode::OK);
+
+    let mut mail = open_signup(&admin).await;
+    let mut new = account("visitor");
+    let (status, _) = visitor.post("/api/signup", new.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    new["captcha"] = json!("good");
+    let (status, _) = visitor.post("/api/signup", new).await;
+    assert_eq!(status, StatusCode::CREATED);
+    mail.close();
+
+    let off = json!({ "provider": null });
+    assert_eq!(admin.put(uri, off).await.0, StatusCode::NO_CONTENT);
+    visitor.login("admin").await;
+}
+
+#[sqlx::test]
+async fn the_logo_and_name_can_be_changed(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let (uri, logo) = ("/api/settings/logo", "/api/logo");
+    assert_eq!(admin.get(logo).await.0, StatusCode::NOT_FOUND);
+    for wrong in [b"<svg/>".to_vec(), vec![0x89; 600_000]] {
+        let (status, _) = content(&admin, Method::PUT, uri, wrong).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let image = b"\x89PNG\r\n\x1a\nimage".to_vec();
+    let (status, _) = content(&admin, Method::PUT, uri, image.clone()).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let name = json!({ "name": " Blocky " });
+    let (status, _) = admin.put("/api/settings/name", name).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Everyone can see them, because the login page has them too.
+    let visitor = Client::new(db).await;
+    let (_, session) = visitor.get("/api/session").await;
+    assert_eq!(session["brand"]["name"], "Blocky");
+    assert!(session["brand"]["logo"].is_string());
+    let request = Request::builder().uri(logo).body(Body::empty()).unwrap();
+    let response = visitor.api.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    let shown = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(shown, image);
+
+    let (status, _) = visitor
+        .put("/api/settings/name", json!({ "name": "x" }))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(admin.delete(uri).await, StatusCode::NO_CONTENT);
+    assert_eq!(visitor.get(logo).await.0, StatusCode::NOT_FOUND);
+}
+
+const JAR: &[u8] = b"PK\x03\x04 a jar";
+
+/// A small Modrinth and SpigotMC. "plugin" needs "library", and "broken" has another hash.
+async fn registries() -> Sites {
+    let hash: String = Sha512::digest(JAR)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let address = Arc::new(std::sync::OnceLock::<String>::new());
+    let base = address.clone();
+    let project = get(|Path(id): Path<String>| async move {
+        Json(json!({ "id": id, "title": format!("The {id}") }))
+    });
+    let versions = get(
+        move |Path(id): Path<String>, Query(asked): Query<Value>| async move {
+            let is_pack = id == "pack";
+            if !is_pack && asked["game_versions"] != "[\"1.21.4\"]" {
+                return Json(json!([]));
+            }
+            let needs = json!([{ "project_id": "library", "dependency_type": "required" },
+                               { "project_id": "other", "dependency_type": "optional" }]);
+            let version = |number: &str, kind: &str| {
+                json!({
+                    "id": format!("{id}-{number}"), "project_id": id, "version_number": number,
+                    "version_type": kind, "game_versions": ["1.21.4"],
+                    "loaders": [if is_pack { "fabric" } else { "paper" }],
+                    "dependencies": if id == "plugin" { needs.clone() } else { json!([]) },
+                    "files": [{
+                        "url": format!("{}/file", base.get().unwrap()), "primary": true,
+                        "filename": format!("{id}-{number}.jar"),
+                        "hashes": { "sha512": if id == "broken" { "00" } else { &hash } },
+                    }],
+                })
+            };
+            Json(json!([
+                version("2.0-beta", "beta"),
+                version("1.0", "release")
+            ]))
+        },
+    );
+    let search = get(|Query(asked): Query<Value>| async move {
+        let hit = json!({
+            "project_id": "plugin", "slug": "plugin", "title": asked["facets"],
+            "description": "", "author": "sam", "icon_url": "", "downloads": 5,
+            "project_type": "plugin",
+        });
+        Json(json!({ "hits": [hit], "total_hits": 21 }))
+    });
+    let resource = get(|| async {
+        Json(
+            json!({ "id": 9, "name": "My: Plugin / 2", "file": { "type": ".jar" },
+                     "version": { "id": 3 } }),
+        )
+    });
+    let routes = Router::new()
+        .route("/v2/search", search)
+        .route("/v2/project/{id}", project)
+        .route("/v2/project/{id}/version", versions)
+        .route("/v2/resources/9", resource)
+        .route("/v2/resources/9/download", get(|| async { JAR }))
+        .route("/file", get(|| async { JAR }));
+    let found = site(routes).await;
+    address.set(found.clone()).unwrap();
+    Sites {
+        modrinth: found.clone(),
+        spiget: found,
+        ..Sites::default()
+    }
+}
+
+#[sqlx::test]
+async fn plugins_and_modpacks_can_be_installed(db: PgPool) {
+    let mut state = AppState::new(db.clone()).await.unwrap();
+    state.sites = Arc::new(registries().await);
+    let admin = Client::with(&state).set_up().await;
+    let new = json!({ "name": "game", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let uri = format!("/api/services/{}", created["id"]);
+    wait_until_ready(&admin, &uri).await;
+    let software = format!("{uri}/software");
+    assert_eq!(admin.get(&software).await.0, StatusCode::CONFLICT);
+    // Both keep their files in /data, and this one starts without a download.
+    sqlx::query(
+        "UPDATE services SET template = 'minecraft',
+            env = env || '{\"TYPE\": \"PAPER\", \"VERSION\": \"1.21.4\"}'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let search = format!("{software}/search?source=modrinth&query=x");
+    let (_, found) = admin.get(&search).await;
+    assert_eq!(found["has_more"], true);
+    // The stub answers with what it was asked.
+    let asked = found["results"][0]["name"].as_str().unwrap();
+    for part in ["project_type:plugin", "categories:paper", "versions:1.21.4"] {
+        assert!(asked.contains(part), "{asked}");
+    }
+
+    let addons = format!("{software}/addons");
+    let install = async |source: &str, project: &str| {
+        let chosen = json!({ "source": source, "project": project });
+        admin.post(&addons, chosen).await.0
+    };
+    assert_eq!(install("modrinth", "plugin").await, StatusCode::CREATED);
+    assert_eq!(install("spigot", "9").await, StatusCode::CREATED);
+    assert_eq!(install("modrinth", "broken").await, StatusCode::BAD_GATEWAY);
+    assert_eq!(install("modrinth", "../x").await, StatusCode::NOT_FOUND);
+    // Again is fine, and only replaces it.
+    assert_eq!(install("modrinth", "plugin").await, StatusCode::CREATED);
+    let installed = async || {
+        let (_, body) = admin.get(&software).await;
+        let list = body["installed"].as_array().unwrap().clone();
+        list.iter()
+            .map(|one| one["file"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let files = installed().await;
+    assert_eq!(
+        files,
+        ["My-Plugin-2.jar", "library-1.0.jar", "plugin-1.0.jar"]
+    );
+    let gone = format!("{addons}?file=plugin-1.0.jar");
+    assert_eq!(admin.delete(&gone).await, StatusCode::NO_CONTENT);
+    let outside = format!("{addons}?file=../dump.rdb");
+    assert_eq!(admin.delete(&outside).await, StatusCode::CONFLICT);
+    assert_eq!(installed().await.len(), 2);
+
+    let pack = json!({ "project": "pack" });
+    let (status, body) = admin.post(&format!("{software}/modpack"), pack).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    wait_for(&admin, &uri, "running").await;
+    let (_, body) = admin.get(&software).await;
+    assert_eq!(body["modpack"], "The pack 1.0");
+    assert_eq!(body["kind"], "mod");
+    let env = "SELECT env::text FROM services";
+    let saved: String = sqlx::query_scalar(env).fetch_one(&db).await.unwrap();
+    assert!(
+        saved.contains("\"MODRINTH_VERSION\": \"pack-1.0\""),
+        "{saved}"
+    );
+
+    let plain = json!({ "type": "PURPUR", "version": "1.21.4" });
+    let (status, body) = admin.put(&software, plain).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (_, body) = admin.get(&software).await;
+    assert_eq!(body["modpack"], Value::Null);
+    assert_eq!(body["current"]["type"], "PURPUR");
+    remove(&admin, &uri).await;
+}
+
+/// Runs a command that has to work, and returns what it printed.
+fn shell(command: &str) -> String {
+    let output = Command::new("sh").args(["-c", command]).output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{command}: {error}");
+    String::from_utf8_lossy(&output.stdout).trim().into()
+}
+
+/// Waits until a service's newest backup is done.
+async fn backed_up(admin: &Client, uri: &str) -> Value {
+    for _ in 0..300 {
+        let (_, list) = admin.get(&format!("{uri}/backups")).await;
+        if list[0]["finished"] == true {
+            return list[0].clone();
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+    panic!("the backup never finished");
+}
+
+#[sqlx::test]
+async fn backups_can_be_made_and_restored(db: PgPool) {
+    let state = AppState::new(db.clone()).await.unwrap();
+    let admin = Client::with(&state).set_up().await;
+    let new = json!({ "name": "saved", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let id = &created["id"];
+    let uri = format!("/api/services/{id}");
+    let backups = format!("{uri}/backups");
+    wait_until_ready(&admin, &uri).await;
+
+    // Storage that works like Amazon S3.
+    let store = format!("voltadactyl-test-s3-{}", std::process::id());
+    shell(&format!(
+        "docker run -d --rm --name {store} --entrypoint sh rclone/rclone:1 -c \
+         'mkdir -p /s3/saves && rclone serve s3 --auth-key key,secret --addr :9000 /s3'"
+    ));
+    let address = shell(&format!(
+        "docker inspect -f '{{{{.NetworkSettings.Networks.bridge.IPAddress}}}}' {store}"
+    ));
+    let bucket = |secret: &str| {
+        json!({ "endpoint": format!("http://{address}:9000"), "bucket": "saves",
+                "access_key": "key", "secret_key": secret })
+    };
+    let (status, body) = admin.post("/api/buckets", bucket("wrong")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = admin.post("/api/buckets", bucket("secret")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, buckets) = admin.get("/api/buckets").await;
+    assert!(!buckets.to_string().contains("secret"), "{buckets}");
+    let node = admin.get("/api/nodes").await.1[0]["id"].clone();
+    let choose = format!("/api/nodes/{node}/bucket");
+
+    for in_bucket in [false, true] {
+        let chosen = in_bucket.then(|| buckets[0]["id"].clone());
+        let (status, _) = admin.put(&choose, json!({ "bucket_id": chosen })).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        run_in(
+            &db,
+            id,
+            "echo old > '/data/a file'; echo keep > /data/.hidden",
+        )
+        .await;
+        let (status, body) = admin.post(&backups, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let backup = backed_up(&admin, &uri).await;
+        assert_eq!(backup["error"], Value::Null, "{backup}");
+        assert_eq!(backup["bucket"].is_string(), in_bucket);
+        wait_for(&admin, &uri, "running").await;
+
+        run_in(
+            &db,
+            id,
+            "echo new > '/data/a file'; rm /data/.hidden; echo x > /data/extra",
+        )
+        .await;
+        let one = format!("{backups}/{}", backup["id"]);
+        let (status, file) = content(&admin, Method::GET, &one, Vec::new()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json!(file.len()), backup["size"]);
+        assert!(file.starts_with(&[0x1f, 0x8b]));
+        let (status, _) = admin.post(&format!("{one}/restore"), json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        wait_for(&admin, &uri, "running").await;
+        let seen = "cd /data; cat 'a file' .hidden; ls extra .voltadactyl-restore 2>/dev/null; stat -c %u .hidden";
+        assert_eq!(run_in(&db, id, seen).await, "old\nkeep\n999\n");
+    }
+    let bucket_uri = format!("/api/buckets/{}", buckets[0]["id"]);
+    assert_eq!(admin.delete(&bucket_uri).await, StatusCode::CONFLICT);
+
+    // A backup that was cut off by a restart of the panel doesn't keep the service frozen.
+    let container: String = sqlx::query_scalar("SELECT container FROM services")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    shell(&format!("docker pause {container}"));
+    sqlx::query(
+        "INSERT INTO backups (service_id, node_id, file, automatic)
+         SELECT id, node_id, 'cut.tar.gz', false FROM services",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    recover_backups(state).await;
+    let cut = backed_up(&admin, &uri).await;
+    assert!(cut["error"].is_string(), "{cut}");
+    assert_eq!(run_in(&db, id, "echo awake").await, "awake\n");
+
+    // Its backups go away with it.
+    let count = format!("docker exec {store} sh -c 'ls /s3/saves/voltadactyl | wc -l'");
+    assert_eq!(shell(&count), "1");
+    remove(&admin, &uri).await;
+    assert_eq!(shell(&count), "0");
+    let (status, _) = admin.put(&choose, json!({ "bucket_id": null })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(admin.delete(&bucket_uri).await, StatusCode::NO_CONTENT);
+    shell(&format!("docker rm -f {store}"));
 }

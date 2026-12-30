@@ -5,6 +5,7 @@ import { Suspense } from "react"
 
 import { logIn } from "@/app/actions"
 import { ActionForm, Field } from "@/components/action-form"
+import { Captcha } from "@/components/captcha"
 import { LoadError } from "@/components/load-error"
 import { getSession } from "@/lib/session"
 
@@ -43,6 +44,7 @@ async function Content() {
           required
           autoComplete="current-password"
         />
+        {session.data.captcha && <Captcha {...session.data.captcha} />}
       </ActionForm>
       {session.data.signup_enabled && (
         <p className="mt-8 text-muted-foreground">

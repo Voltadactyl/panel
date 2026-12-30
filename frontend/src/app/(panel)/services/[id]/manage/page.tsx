@@ -8,12 +8,13 @@ import {
   suspendService,
   unsuspendService,
 } from "@/app/actions"
+import { NoAccess } from "@/components/no-access"
 import { AccessFields } from "@/components/access-fields"
 import { ActionButton } from "@/components/action-button"
 import { ActionForm } from "@/components/action-form"
 import { RemoveButton } from "@/components/remove-button"
 import type { Allocation, Node, Template } from "@/lib/api"
-import { getService, type ServiceProps } from "@/lib/service"
+import { getService, may, type ServiceProps } from "@/lib/service"
 import { authedApi } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Manage" }
@@ -30,6 +31,7 @@ async function ManageService({ params }: ServiceProps) {
   const result = await getService(params)
   if (!result.ok) return null
   const service = result.data
+  if (!may(service, "admin")) return <NoAccess />
   const templates = await authedApi<Template[]>("/templates")
   const template = templates.ok
     ? templates.data.find(({ id }) => id === service.template)
@@ -84,20 +86,20 @@ async function ManageService({ params }: ServiceProps) {
                 name={name}
                 action={reinstallService.bind(null, id)}
                 label="Delete data and reinstall"
-                description={`This permanently deletes all of the service's data${lost}. Its settings and passwords stay.`}
+                description={`This permanently deletes all of the service's data${lost}. Its settings, passwords and backups stay.`}
               />
             </Manage>
           )}
           <Manage
             title="Remove"
-            description="Deletes the service and all of its data."
+            description="Deletes the service, all of its data and its backups."
           >
             <RemoveButton
               asText
               name={name}
               action={removeService.bind(null, id)}
               label="Remove service"
-              description={`This permanently deletes the service and all of its data${lost}.`}
+              description={`This permanently deletes the service, all of its data${lost} and its backups.`}
             />
           </Manage>
         </dl>

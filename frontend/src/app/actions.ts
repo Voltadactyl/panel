@@ -3,7 +3,13 @@
 import { refresh } from "next/cache"
 import { redirect } from "next/navigation"
 
-import { api, type Folder, type Result } from "@/lib/api"
+import {
+  api,
+  type Addons,
+  type AddonSource,
+  type Folder,
+  type Result,
+} from "@/lib/api"
 import { toCron } from "@/lib/schedule"
 import { authedApi, endSession, saveSession, serverName } from "@/lib/session"
 
@@ -320,6 +326,103 @@ export async function removeFile(id: number, path: string) {
   return changeFiles(id, `?${new URLSearchParams({ path })}`, "DELETE")
 }
 
+export async function backUp(id: number): Promise<FormState> {
+  return act(id, "backups")
+}
+
+export async function restoreBackup(
+  id: number,
+  backup: number
+): Promise<FormState> {
+  return act(id, `backups/${Number(backup)}/restore`)
+}
+
+export async function removeBackup(
+  id: number,
+  backup: number
+): Promise<FormState> {
+  const path = `/services/${Number(id)}/backups/${Number(backup)}`
+  return finish(await authedApi(path, { method: "DELETE" }))
+}
+
+export async function saveMember(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const body = {
+    username: String(form.get("username") ?? ""),
+    permissions: form.getAll("permission").map(String),
+  }
+  const path = `/services/${Number(id)}/members`
+  const values = {
+    username: body.username,
+    permission: body.permissions.join(),
+  }
+  return finish(await authedApi(path, { method: "PUT", body }), values)
+}
+
+export async function removeMember(
+  id: number,
+  user: number
+): Promise<FormState> {
+  const path = `/services/${Number(id)}/members/${Number(user)}`
+  return finish(await authedApi(path, { method: "DELETE" }))
+}
+
+export async function saveSoftware(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const body = read(form)
+  const path = `/services/${Number(id)}/software`
+  return finish(await authedApi(path, { method: "PUT", body }), body)
+}
+
+export async function searchAddons(
+  id: number,
+  search: {
+    source: AddonSource
+    query: string
+    page: number
+    modpacks: boolean
+  }
+) {
+  const query = new URLSearchParams({
+    source: search.source,
+    query: search.query,
+    page: String(search.page),
+    modpacks: String(search.modpacks),
+  })
+  return authedApi<Addons>(`/services/${Number(id)}/software/search?${query}`)
+}
+
+export async function installAddon(
+  id: number,
+  source: AddonSource,
+  project: string
+): Promise<FormState> {
+  const path = `/services/${Number(id)}/software/addons`
+  const body = { source, project }
+  return finish(await authedApi(path, { method: "POST", body }))
+}
+
+export async function removeAddon(
+  id: number,
+  file: string
+): Promise<FormState> {
+  const query = new URLSearchParams({ file })
+  const path = `/services/${Number(id)}/software/addons?${query}`
+  return finish(await authedApi(path, { method: "DELETE" }))
+}
+
+export async function installModpack(
+  id: number,
+  project: string
+): Promise<FormState> {
+  const path = `/services/${Number(id)}/software/modpack`
+  return finish(await authedApi(path, { method: "POST", body: { project } }))
+}
+
 const AFTER = {
   "/login": "/",
   "/setup": "/setup/email",
@@ -489,4 +592,56 @@ export async function setUpAccess(form: FormData): Promise<FormState> {
   const result = await setSignup(read(form).access === "open")
   if (result.error) return result
   redirect("/")
+}
+
+export async function addBucket(form: FormData): Promise<FormState> {
+  const { secret_password, ...values } = read(form)
+  const body = { ...values, secret_key: secret_password }
+  return finish(await authedApi("/buckets", { method: "POST", body }), values)
+}
+
+export async function removeBucket(id: number): Promise<FormState> {
+  return finish(await authedApi(`/buckets/${Number(id)}`, { method: "DELETE" }))
+}
+
+export async function chooseBucket(
+  node: number,
+  form: FormData
+): Promise<FormState> {
+  const values = read(form)
+  const body = { bucket_id: values.bucket_id ? Number(values.bucket_id) : null }
+  const path = `/nodes/${Number(node)}/bucket`
+  return finish(await authedApi(path, { method: "PUT", body }), values)
+}
+
+export async function saveBrandName(form: FormData): Promise<FormState> {
+  const body = read(form)
+  return finish(
+    await authedApi("/settings/name", { method: "PUT", body }),
+    body
+  )
+}
+
+export async function saveLogo(form: FormData): Promise<FormState> {
+  const body = form.get("logo")
+  if (!(body instanceof File) || !body.size) return failed("Pick an image.")
+  return finish(await authedApi("/settings/logo", { method: "PUT", body }))
+}
+
+export async function removeLogo(): Promise<FormState> {
+  return finish(await authedApi("/settings/logo", { method: "DELETE" }))
+}
+
+export async function saveCaptcha(form: FormData): Promise<FormState> {
+  const { secret_password, ...values } = read(form)
+  const body = { ...values, secret: secret_password }
+  return finish(
+    await authedApi("/settings/captcha", { method: "PUT", body }),
+    values
+  )
+}
+
+export async function turnOffCaptcha(): Promise<FormState> {
+  const body = { provider: null }
+  return finish(await authedApi("/settings/captcha", { method: "PUT", body }))
 }

@@ -2,15 +2,15 @@ import type { Metadata } from "next"
 import { Suspense } from "react"
 
 import { deployService, saveSource } from "@/app/actions"
+import { NoAccess } from "@/components/no-access"
 import { ActionButton } from "@/components/action-button"
 import { ActionForm } from "@/components/action-form"
 import { Console } from "@/components/console"
 import { Logs } from "@/components/logs"
 import { SourceFields } from "@/components/settings-fields"
-import type { Source, Template } from "@/lib/api"
+import type { Source } from "@/lib/api"
 import { formatDate } from "@/lib/format"
-import { getService, type ServiceProps } from "@/lib/service"
-import { authedApi } from "@/lib/session"
+import { getService, may, type ServiceProps } from "@/lib/service"
 
 export const metadata: Metadata = { title: "Console" }
 
@@ -26,19 +26,15 @@ async function ServiceConsole({ params }: ServiceProps) {
   const result = await getService(params)
   if (!result.ok) return null
   const service = result.data
+  if (!may(service, "console")) return <NoAccess />
   const { id, name, status } = service
-  const templates = await authedApi<Template[]>("/templates")
-  const template = templates.ok
-    ? templates.data.find(({ id }) => id === service.template)
-    : undefined
-  const isGame = template?.kind === "game"
 
   return (
     <>
       <section>
         <h2 className="mb-4 text-xl font-bold">Console</h2>
         <Console
-          isGame={isGame}
+          isGame={service.kind === "game"}
           isRunning={status === "running"}
           id={id}
           name={name}

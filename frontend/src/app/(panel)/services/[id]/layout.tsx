@@ -6,7 +6,7 @@ import { ActionButton } from "@/components/action-button"
 import { AutoRefresh } from "@/components/auto-refresh"
 import { LoadError } from "@/components/load-error"
 import { ServiceStatus } from "@/components/service-status"
-import { getService, type ServiceProps } from "@/lib/service"
+import { getService, may, type ServiceProps } from "@/lib/service"
 
 export default function ServiceLayout({
   children,
@@ -30,6 +30,7 @@ async function Summary({ params }: ServiceProps) {
   if (!result.ok) return <LoadError message={result.error} />
   const service = result.data
   const { id, name, status } = service
+  const canPower = may(service, "power")
 
   return (
     <>
@@ -58,14 +59,14 @@ async function Summary({ params }: ServiceProps) {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {(status === "stopped" || status === "failed") && (
+          {canPower && (status === "stopped" || status === "failed") && (
             <ActionButton
               action={startService.bind(null, id)}
               label="Start"
               icon={PlayIcon}
             />
           )}
-          {(status === "running" || status === "crashing") && (
+          {canPower && (status === "running" || status === "crashing") && (
             <>
               <ActionButton
                 action={restartService.bind(null, id)}

@@ -28,10 +28,10 @@ use tokio::{io::AsyncWriteExt, time};
 use crate::{
     AppState,
     activity::Log,
-    auth::{self, Token, random_hex, token_hash},
+    auth::{Token, random_hex, token_hash},
     docker,
     error::ApiError,
-    services,
+    members, services,
 };
 
 /// Lets the browser open one terminal without ever holding the session token.
@@ -39,6 +39,13 @@ struct Ticket {
     service_id: i64,
     session: Vec<u8>,
     expires: Instant,
+}
+
+impl Ticket {
+    /// Whether the session it was made for still has access.
+    async fn is_valid(&self, state: &AppState) -> bool {
+        members::session_may(&state.db, &self.session, self.service_id, "console").await
+    }
 }
 
 #[derive(Default)]
@@ -173,7 +180,7 @@ async fn follow(
                 }
                 // Also keeps proxies from closing a quiet connection.
                 _ = check.tick() => {
-                    if !auth::is_admin_session(&state.db, &ticket.session).await {
+                    if !ticket.is_valid(state).await {
                         say(&mut to_browser, "You no longer have access.").await;
                         break;
                     }
@@ -249,7 +256,7 @@ async fn attach(
                 },
                 // Also keeps proxies from closing a quiet connection.
                 _ = check.tick() => {
-                    if !auth::is_admin_session(&state.db, &ticket.session).await {
+                    if !ticket.is_valid(state).await {
                         say(&mut to_browser, "You no longer have access.").await;
                         break;
                     }

@@ -21,11 +21,12 @@ use tokio::{sync::Mutex as AsyncMutex, time::timeout};
 use crate::{
     AppState,
     activity::Log,
-    auth::random_hex,
-    databases, disk, docker,
+    addons,
+    auth::{CurrentUser, random_hex},
+    backups, databases, disk, docker,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
-    nodes,
+    members, nodes,
     templates::{self, Detail, Env},
 };
 
@@ -111,13 +112,13 @@ impl Runtime {
 }
 
 /// Releases the service when dropped.
-struct Claim {
+pub struct Claim {
     runtime: Arc<Runtime>,
     id: i64,
 }
 
 impl Claim {
-    fn fail(self, message: String) {
+    pub fn fail(self, message: String) {
         self.runtime.work().insert(self.id, Work::Failed(message));
     }
 }
@@ -259,8 +260,8 @@ pub struct Service {
     node: Option<String>,
     /// Unix timestamp in seconds.
     created_at: i64,
-    /// building, starting, moving, reinstalling, stopping, removing, running, crashing, stopped, suspended,
-    /// failed or unknown.
+    /// building, starting, moving, reinstalling, backing_up, restoring, stopping, removing, running,
+    /// crashing, stopped, suspended, failed or unknown.
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
@@ -293,6 +294,11 @@ pub struct ServiceDetails {
     used_by: Vec<String>,
     /// Databases and games don't speak HTTP, so they can't have a domain.
     can_have_domain: bool,
+    /// What the account that asks can do with it. Admins also have "admin".
+    permissions: Vec<String>,
+    /// "database", "app" or "game", if it's from a template.
+    kind: Option<&'static str>,
+    has_software: bool,
 }
 
 async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
@@ -313,17 +319,59 @@ pub async fn locate(state: &AppState, id: i64) -> Result<(Docker, String), ApiEr
 /// Whether a service's container runs right now.
 pub async fn is_up(state: &AppState, id: i64) -> Result<bool, ApiError> {
     let (docker, container) = locate(state, id).await?;
-    let found = docker::inspect(&docker, &container)
+    docker::is_running(&docker, &container)
         .await
-        .map_err(ApiError::internal)?;
-    let running = found.and_then(|found| found.state?.running);
-    Ok(running == Some(true))
+        .map_err(ApiError::internal)
 }
 
 /// Checks that a service can get this command, without sending it.
 pub async fn takes_command(state: &AppState, id: i64, command: &str) -> Result<(), ApiError> {
     let row = find(state, id).await?;
     check_command(&row.template, command).map(drop)
+}
+
+/// A service that nothing else can happen to in the meantime.
+pub struct Claimed {
+    pub docker: Docker,
+    pub container: String,
+    pub name: String,
+    pub template: String,
+    pub node_id: i64,
+    pub claim: Claim,
+}
+
+pub async fn claim(state: &AppState, id: i64, doing: &'static str) -> Result<Claimed, ApiError> {
+    let claim = state.runtime.claim(id, doing)?;
+    // Loaded after claiming it, because it could have just moved.
+    let row = find(state, id).await?;
+    Ok(Claimed {
+        docker: state.nodes.docker(row.node_id).await?,
+        container: row.container,
+        name: row.name,
+        template: row.template,
+        node_id: row.node_id,
+        claim,
+    })
+}
+
+/// The name of a service, also while its node is offline.
+pub async fn name_of(state: &AppState, id: i64) -> Result<String, ApiError> {
+    Ok(find(state, id).await?.name)
+}
+
+/// What a game server runs, by the names of its variables.
+pub async fn software(state: &AppState, id: i64) -> Result<(String, Env), ApiError> {
+    let row = find(state, id).await?;
+    Ok((row.template, row.env.0))
+}
+
+/// Changes the variables of a service, which replaces its container.
+pub async fn change_env(
+    state: &AppState,
+    id: i64,
+    edit: impl FnOnce(&mut Env) + Send + 'static,
+) -> Result<(), ApiError> {
+    change(state.clone(), id, move |row| edit(&mut row.env.0)).await
 }
 
 /// Where the files of a service are.
@@ -336,7 +384,8 @@ pub struct Place {
 /// Where the files of a service are, unless they're about to be moved or deleted.
 pub async fn files(state: &AppState, id: i64) -> Result<Place, ApiError> {
     let row = find(state, id).await?;
-    if let Some(Work::Busy("moving" | "removing" | "reinstalling")) = state.runtime.work().get(&id)
+    if let Some(Work::Busy("moving" | "removing" | "reinstalling" | "restoring")) =
+        state.runtime.work().get(&id)
     {
         return Err(ApiError::Conflict(
             "This service is still busy. Try again in a moment.",
@@ -369,12 +418,21 @@ async fn states(state: &AppState, node: i64) -> Option<HashMap<String, String>> 
     }
 }
 
-/// What every account can see. Error messages can hold details, so they're for admins.
-pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Service>>, ApiError> {
+/// The services an account has access to. Error messages can hold details, so they're left out.
+pub async fn list(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> Result<Json<Vec<Service>>, ApiError> {
     // Read before the rest, so that what just finished isn't shown with details from before.
     let work = state.runtime.work().clone();
-    let query = format!("SELECT {COLUMNS} FROM services ORDER BY name");
+    let query = format!(
+        "SELECT {COLUMNS} FROM services
+         WHERE $1 OR id IN (SELECT service_id FROM members WHERE user_id = $2)
+         ORDER BY name"
+    );
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(user.is_admin)
+        .bind(user.id)
         .fetch_all(&state.db)
         .await?;
     let nodes: HashSet<i64> = rows.iter().map(|row| row.node_id).collect();
@@ -399,8 +457,10 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Service>>, A
 
 pub async fn show(
     State(state): State<AppState>,
+    user: CurrentUser,
     Path(id): Path<i64>,
 ) -> Result<Json<ServiceDetails>, ApiError> {
+    let permissions = members::permissions(&state.db, &user, id).await?;
     // Read before the rest, so that what just finished isn't shown with details from before.
     let work = state.runtime.work().get(&id).cloned();
     let row = find(&state, id).await?;
@@ -431,7 +491,10 @@ pub async fn show(
     let disk_used = state.runtime.disks().get(&row.container).copied();
     let cpus = row.cpu_millis.map(|millis| f64::from(millis) / 1000.0);
     let (node_id, node_host) = (row.node_id, row.node_host.clone());
-    Ok(Json(ServiceDetails {
+    let mut details = ServiceDetails {
+        permissions: permissions.unwrap_or_default(),
+        kind: templates::find(&row.template).map(|template| template.kind),
+        has_software: addons::is_for(&row.template),
         service: row.describe(work.as_ref(), states.as_ref()),
         node_id,
         node_host,
@@ -447,7 +510,19 @@ pub async fn show(
         move_error,
         used_by,
         can_have_domain,
-    }))
+    };
+    // These hold passwords, or are about other services.
+    if user.is_admin {
+        details.permissions.push("admin".into());
+    } else {
+        details.connection.clear();
+        details.variables = None;
+        details.source = None;
+        details.check_error = None;
+        details.move_error = None;
+        details.used_by.clear();
+    }
+    Ok(Json(details))
 }
 
 /// The template of services that are built from a repository.
@@ -744,7 +819,7 @@ pub async fn create(
         save_source(&mut transaction, id, source).await?;
     }
     transaction.commit().await?;
-    log.write("Added service", &row.name).await;
+    log.on(id).write("Added service", &row.name).await;
     start_in_background(&state, row)?;
     Ok((StatusCode::CREATED, Json(Created { id })))
 }
@@ -966,6 +1041,7 @@ async fn check_commit(state: &AppState, watched: Watched) {
                 // If it's busy, the next round gets it.
                 if deploy_in_background(state, id).is_ok() {
                     Log::panel(state)
+                        .on(id)
                         .write("Deployed a new commit of", &watched.name)
                         .await;
                 }
@@ -1045,6 +1121,7 @@ async fn stop_full(state: &AppState, row: &Row, used: u64, limit: i32) {
                  Raise the limit, or start it and free up space within a minute."
             ));
             Log::panel(state)
+                .on(row.id)
                 .write("Reached the disk limit, so stopped", &row.name)
                 .await;
         }
@@ -1276,7 +1353,10 @@ pub async fn set_settings(
         _ => row.env.0.clone(),
     };
     if let Some(game) = game(&row.template) {
-        env.extend(templates::read_settings(game, &new.settings)?);
+        // What's left out stays the way it is.
+        let mut chosen = row.env.0.clone();
+        chosen.extend(new.settings);
+        env.extend(templates::read_settings(game, &chosen)?);
     }
     // The panel checks this one itself, so the container can stay.
     if new.limits.disk_mb != row.disk_mb {
@@ -1387,6 +1467,7 @@ pub async fn remove(
     let docker = state.nodes.docker(row.node_id).await?;
     let _claim = state.runtime.claim(id, "removing")?;
     databases::remove_all(&state, id).await?;
+    backups::remove_all(&state, id).await?;
     docker::remove(&docker, &row.container)
         .await
         .map_err(ApiError::internal)?;

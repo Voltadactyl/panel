@@ -20,12 +20,13 @@ struct Settings {
     smtp_username: String,
     smtp_password: String,
     smtp_from: String,
+    brand_name: String,
 }
 
 async fn load(db: &PgPool) -> Result<Settings, sqlx::Error> {
     sqlx::query_as(
         "SELECT signup_enabled, smtp_host, smtp_port, smtp_security, smtp_username,
-                smtp_password, smtp_from
+                smtp_password, smtp_from, brand_name
          FROM settings",
     )
     .fetch_one(db)
@@ -62,10 +63,15 @@ pub async fn send(db: &PgPool, to: &str, subject: &str, body: String) -> Result<
     let Some(host) = settings.smtp_host else {
         return Err(ApiError::Conflict("Email isn't set up on this panel yet."));
     };
+    let sender = if settings.brand_name.is_empty() {
+        "Voltadactyl".into()
+    } else {
+        settings.brand_name
+    };
     let from: Address = settings.smtp_from.parse().map_err(ApiError::internal)?;
     let to: Address = to.parse().map_err(ApiError::internal)?;
     let message = Message::builder()
-        .from(Mailbox::new(Some("Voltadactyl".into()), from))
+        .from(Mailbox::new(Some(sender), from))
         .to(Mailbox::new(None, to))
         .subject(subject)
         .body(body)

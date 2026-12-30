@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation"
 import { cache } from "react"
 
-import type { ServiceDetails } from "@/lib/api"
+import type { Permission, ServiceDetails } from "@/lib/api"
 import { authedApi } from "@/lib/session"
 
 export type ServiceProps = { params: Promise<{ id: string }> }
@@ -15,4 +15,12 @@ export async function getService(params: ServiceProps["params"]) {
   const result = await load(id)
   if (!result.ok && result.status === 404) notFound()
   return result
+}
+
+/** Whether the logged-in account may do this with a service. The backend checks it again. */
+export function may(
+  service: ServiceDetails,
+  permission: Permission | "admin"
+): boolean {
+  return service.permissions.includes(permission)
 }

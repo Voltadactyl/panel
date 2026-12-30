@@ -6,6 +6,7 @@ import { Suspense } from "react"
 import { signUp } from "@/app/actions"
 import { NewAccountFields } from "@/components/account-fields"
 import { ActionForm } from "@/components/action-form"
+import { Captcha } from "@/components/captcha"
 import { LoadError } from "@/components/load-error"
 import { getSession } from "@/lib/session"
 
@@ -31,6 +32,7 @@ async function Content() {
       {session.data.signup_enabled ? (
         <ActionForm action={signUp} submitLabel="Sign up">
           <NewAccountFields />
+          {session.data.captcha && <Captcha {...session.data.captcha} />}
         </ActionForm>
       ) : (
         <p className="text-muted-foreground">

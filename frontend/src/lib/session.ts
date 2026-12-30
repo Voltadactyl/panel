@@ -1,5 +1,6 @@
 import { cookies, headers } from "next/headers"
 import { redirect } from "next/navigation"
+import { cache } from "react"
 
 import { api, type Result, type SessionStatus } from "@/lib/api"
 import { SESSION_COOKIE } from "@/lib/session-cookie"
@@ -19,9 +20,10 @@ export async function authedApi<T>(
   return result
 }
 
-export async function getSession() {
-  return api<SessionStatus>("/session", { token: await token() })
-}
+/** Who is logged in and how this panel looks. Asked for once per page. */
+export const getSession = cache(async () =>
+  api<SessionStatus>("/session", { token: await token() })
+)
 
 export async function saveSession(value: string) {
   const https = (await headers()).get("x-forwarded-proto") === "https"

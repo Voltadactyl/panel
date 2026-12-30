@@ -3,7 +3,8 @@ import { Suspense } from "react"
 
 import { Copyable } from "@/components/copyable"
 import { FileManager } from "@/components/file-manager"
-import { getService, type ServiceProps } from "@/lib/service"
+import { NoAccess } from "@/components/no-access"
+import { getService, may, type ServiceProps } from "@/lib/service"
 import { getSession, serverName } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Files" }
@@ -23,6 +24,7 @@ async function Files({ params }: ServiceProps) {
     serverName(),
   ])
   if (!result.ok) return null
+  if (!may(result.data, "files")) return <NoAccess />
   const { id } = result.data
   const port = process.env.SFTP_PORT
   const username = session.ok ? session.data.user?.username : undefined

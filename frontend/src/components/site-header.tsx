@@ -7,10 +7,18 @@ import { Suspense } from "react"
 
 import { Icon } from "@/components/icon"
 import { ProfileMenu, type Profile } from "@/components/profile-menu"
-import { APP_ICON_URL } from "@/lib/brand"
+import type { Brand } from "@/lib/api"
+import { brandName, logoUrl } from "@/lib/brand"
 import { cn } from "@/lib/utils"
 
-export function SiteHeader({ user }: { user?: Profile }) {
+export function SiteHeader({
+  user,
+  brand,
+}: {
+  user?: Profile
+  /** Nothing while the panel doesn't know it yet. */
+  brand?: Brand
+}) {
   return (
     <header className="bg-ink text-bone">
       <div className="mx-auto flex h-16 max-w-5xl items-center gap-x-2 px-5 sm:h-18 sm:gap-x-6 sm:px-8">
@@ -18,15 +26,24 @@ export function SiteHeader({ user }: { user?: Profile }) {
           href="/"
           className="mr-auto flex items-center gap-2 rounded-sm py-2 sm:py-0 outline-none focus-visible:ring-3 focus-visible:ring-bone"
         >
-          {/* eslint-disable-next-line @next/next/no-img-element -- small remote icon, nothing to optimise */}
-          <img
-            src={APP_ICON_URL}
-            alt=""
-            width={52}
-            height={52}
-            className="-ml-1.5"
-          />
-          <span className="wordmark text-lg sm:text-xl">Voltadactyl</span>
+          {brand && (
+            <>
+              {/* eslint-disable-next-line @next/next/no-img-element -- small icon, nothing to optimise */}
+              <img
+                src={logoUrl(brand)}
+                alt=""
+                width={52}
+                height={52}
+                className={cn(
+                  "size-13 shrink-0 object-contain",
+                  brand.logo ? "p-1.5" : "-ml-1.5"
+                )}
+              />
+              <span className="wordmark text-lg break-words sm:text-xl">
+                {brandName(brand)}
+              </span>
+            </>
+          )}
         </Link>
         <nav aria-label="Main" className="flex h-full items-stretch">
           {/* The path isn't known yet while pages with an id are prerendered. */}

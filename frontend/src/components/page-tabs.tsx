@@ -2,54 +2,117 @@
 
 import {
   Activity01Icon,
+  ArchiveIcon,
   Clock01Icon,
   CloudServerIcon,
   ComputerTerminal01Icon,
   DatabaseIcon,
   Folder01Icon,
   Globe02Icon,
+  HardDriveIcon,
+  PuzzleIcon,
   SecurityCheckIcon,
   Settings02Icon,
+  UserMultipleIcon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
+import type { IconSvgElement } from "@hugeicons/react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { Suspense, useEffect, useRef } from "react"
+import { useEffect, useRef } from "react"
 
 import { Icon } from "@/components/icon"
+import type { Permission } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
-const SERVICE_TABS = [
-  { path: "", label: "Console", icon: ComputerTerminal01Icon },
-  { path: "/files", label: "Files", icon: Folder01Icon },
-  { path: "/network", label: "Network", icon: Globe02Icon },
-  { path: "/databases", label: "Databases", icon: DatabaseIcon },
-  { path: "/schedules", label: "Schedules", icon: Clock01Icon },
-  { path: "/settings", label: "Settings", icon: Settings02Icon },
-  { path: "/manage", label: "Manage", icon: Wrench01Icon },
+type Tab = {
+  path: string
+  label: string
+  icon: IconSvgElement
+  /** What someone needs to be allowed to do. */
+  need?: Permission | "admin"
+}
+
+const SERVICE_TABS: Tab[] = [
+  {
+    path: "",
+    label: "Console",
+    icon: ComputerTerminal01Icon,
+    need: "console",
+  },
+  { path: "/files", label: "Files", icon: Folder01Icon, need: "files" },
+  { path: "/software", label: "Software", icon: PuzzleIcon, need: "software" },
+  { path: "/backups", label: "Backups", icon: ArchiveIcon, need: "backups" },
+  {
+    path: "/schedules",
+    label: "Schedules",
+    icon: Clock01Icon,
+    need: "schedules",
+  },
+  {
+    path: "/databases",
+    label: "Databases",
+    icon: DatabaseIcon,
+    need: "databases",
+  },
+  { path: "/network", label: "Network", icon: Globe02Icon, need: "admin" },
+  { path: "/users", label: "Users", icon: UserMultipleIcon, need: "admin" },
+  {
+    path: "/activity",
+    label: "Activity",
+    icon: Activity01Icon,
+    need: "activity",
+  },
+  { path: "/settings", label: "Settings", icon: Settings02Icon, need: "admin" },
+  { path: "/manage", label: "Manage", icon: Wrench01Icon, need: "admin" },
 ]
 
-const ADMIN_TABS = [
+const ADMIN_TABS: Tab[] = [
   { path: "", label: "General", icon: SecurityCheckIcon },
   { path: "/nodes", label: "Nodes", icon: CloudServerIcon },
+  { path: "/storage", label: "Storage", icon: HardDriveIcon },
   { path: "/activity", label: "Activity", icon: Activity01Icon },
 ]
 
-/** The parts of the open service or of the admin panel, right below the main navigation. */
-export function PageTabs() {
-  return (
-    // The path isn't known yet while pages with an id are prerendered.
-    <Suspense>
-      <Tabs />
-    </Suspense>
+/** The parts of the open service that someone can use, right below the main navigation. */
+export function ServiceTabs({
+  id,
+  permissions,
+  hasSoftware,
+}: {
+  id: number
+  permissions: (Permission | "admin")[]
+  hasSoftware: boolean
+}) {
+  const tabs = SERVICE_TABS.filter(
+    ({ path, need }) =>
+      (!need || permissions.includes(need)) &&
+      (path !== "/software" || hasSoftware)
   )
+  return <Tabs label="Service" base={`/services/${id}`} tabs={tabs} />
 }
 
-function Tabs() {
+export function AdminTabs() {
+  return <Tabs label="Admin" base="/admin" tabs={ADMIN_TABS} />
+}
+
+/** Takes up the same space until the tabs are there. */
+export function TabsPlaceholder() {
+  return <div className="h-13 border-b bg-white dark:bg-card" />
+}
+
+function Tabs({
+  label,
+  base,
+  tabs,
+}: {
+  label: string
+  base: string
+  tabs: Tab[]
+}) {
   const pathname = usePathname()
-  const service = /^\/services\/\d+/.exec(pathname)?.[0]
-  const base = service ?? /^\/admin(?=\/|$)/.exec(pathname)?.[0]
-  const tabs = service ? SERVICE_TABS : ADMIN_TABS
+  // All of a game server's tabs only fit on a normal screen if they're smaller.
+  const isDense = tabs.length > 8
   const list = useRef<HTMLDivElement>(null)
 
   // They don't all fit on a phone.
@@ -59,15 +122,18 @@ function Tabs() {
       ?.scrollIntoView({ block: "nearest", inline: "center" })
   }, [pathname])
 
-  if (!base) return null
+  if (!tabs.length) return null
   return (
     <nav
-      aria-label={service ? "Service" : "Admin"}
+      aria-label={label}
       className="border-b bg-white text-ink dark:bg-card dark:text-foreground"
     >
       <div
         ref={list}
-        className="mx-auto flex max-w-5xl overflow-x-auto px-2 [scrollbar-width:none] sm:px-5"
+        className={cn(
+          "mx-auto flex max-w-5xl overflow-x-auto [scrollbar-width:none]",
+          isDense ? "px-3 sm:px-6" : "px-2 sm:px-5"
+        )}
       >
         {tabs.map(({ path, label, icon }) => {
           const href = base + path
@@ -79,11 +145,12 @@ function Tabs() {
               href={href}
               aria-current={current ? "page" : undefined}
               className={cn(
-                "flex h-13 shrink-0 items-center gap-2 border-y-3 border-transparent px-3 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset",
+                "flex h-13 shrink-0 items-center border-y-3 border-transparent font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset",
+                isDense ? "gap-1 px-2 text-[13px]" : "gap-2 px-3 text-sm",
                 current && "border-b-primary text-foreground"
               )}
             >
-              <Icon icon={icon} className="size-5" />
+              <Icon icon={icon} className={isDense ? "size-4" : "size-5"} />
               {label}
             </Link>
           )

@@ -18,10 +18,10 @@ use bollard::{
         PortBinding, RestartPolicy, RestartPolicyNameEnum,
     },
     query_parameters::{
-        BuildImageOptionsBuilder, BuilderVersion, ContainerArchiveInfoOptionsBuilder,
-        CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
-        DownloadFromContainerOptionsBuilder, ExportImageOptions, ImportImageOptions,
-        InspectContainerOptions, InspectImageOptions, InspectNetworkOptions,
+        AttachContainerOptionsBuilder, BuildImageOptionsBuilder, BuilderVersion,
+        ContainerArchiveInfoOptionsBuilder, CreateContainerOptionsBuilder,
+        CreateImageOptionsBuilder, DownloadFromContainerOptionsBuilder, ExportImageOptions,
+        ImportImageOptions, InspectContainerOptions, InspectImageOptions, InspectNetworkOptions,
         ListContainersOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
         RemoveImageOptions, RemoveVolumeOptionsBuilder, RenameContainerOptionsBuilder,
         StartContainerOptions, StopContainerOptions, UploadToContainerOptionsBuilder,
@@ -151,6 +151,20 @@ pub async fn stop(docker: &Docker, container: &str) -> Result<(), Error> {
     let options = None::<StopContainerOptions>;
     let stopped = docker.stop_container(container, options).await;
     allow(allow(stopped.map(drop), 304), 404)
+}
+
+/// Whether a container runs right now.
+pub async fn is_running(docker: &Docker, container: &str) -> Result<bool, Error> {
+    let found = inspect(docker, container).await?;
+    Ok(found.and_then(|found| found.state?.running) == Some(true))
+}
+
+/// Starts a container that was just stopped.
+pub async fn start_again(docker: &Docker, container: &str) -> Result<(), Error> {
+    docker
+        .start_container(container, None::<StartContainerOptions>)
+        .await
+        .map(drop)
 }
 
 /// Finds a container, bringing it back first if replacing it was cut short.
@@ -397,6 +411,21 @@ pub async fn open_files(docker: &Docker, container: &str) -> Result<(Sftp, Vec<S
     Ok((connection, folders))
 }
 
+/// What helpers need to work with files of any owner.
+const HELPER_CAPABILITIES: [&str; 6] = [
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "FSETID",
+    "SETGID",
+    "SETUID",
+];
+
+async fn build_helper(docker: &Docker) -> Result<(), Error> {
+    let code = stream::iter([Ok(tar("Dockerfile", HELPER_DOCKERFILE.as_bytes()))]);
+    build(docker, HELPER_IMAGE, "Dockerfile", code, |_| {}).await
+}
+
 async fn start_helper(
     docker: &Docker,
     container: &str,
@@ -419,8 +448,7 @@ async fn start_helper(
 
     let options = None::<InspectImageOptions>;
     if docker.inspect_image(HELPER_IMAGE, options).await.is_err() {
-        let code = stream::iter([Ok(tar("Dockerfile", HELPER_DOCKERFILE.as_bytes()))]);
-        build(docker, HELPER_IMAGE, "Dockerfile", code, |_| {}).await?;
+        build_helper(docker).await?;
     }
     let mounts = volumes.iter().map(|(name, target)| Mount {
         typ: Some(MountType::VOLUME),
@@ -432,14 +460,6 @@ async fn start_helper(
         }),
         ..Default::default()
     });
-    let capabilities = [
-        "CHOWN",
-        "DAC_OVERRIDE",
-        "FOWNER",
-        "FSETID",
-        "SETGID",
-        "SETUID",
-    ];
     let body = ContainerCreateBody {
         image: Some(HELPER_IMAGE.into()),
         cmd: Some(vec!["sh".into(), "-c".into(), HELPER_SCRIPT.into()]),
@@ -449,7 +469,7 @@ async fn start_helper(
             mounts: Some(mounts.collect()),
             network_mode: Some("none".into()),
             cap_drop: Some(vec!["ALL".into()]),
-            cap_add: Some(capabilities.map(String::from).into()),
+            cap_add: Some(HELPER_CAPABILITIES.map(String::from).into()),
             security_opt: Some(vec!["no-new-privileges".into()]),
             memory: Some(256 * 1024 * 1024),
             pids_limit: Some(100),
@@ -492,6 +512,355 @@ async fn start_sftp(docker: &Docker, container: &str, folder: &str) -> Result<Sf
         Err(error) => Some(Err(io::Error::other(error))),
     });
     Ok(join(Box::pin(StreamReader::new(output.boxed())), input))
+}
+
+/// The volume on each node that holds backups.
+const BACKUPS: &str = "voltadactyl-backups";
+/// Copies files to and from storage that works like Amazon S3.
+const RCLONE_IMAGE: &str = "rclone/rclone:1";
+
+/// Something that runs once in a container of its own.
+struct Job<'a> {
+    name: &'a str,
+    image: &'a str,
+    entrypoint: Vec<String>,
+    command: Vec<String>,
+    env: Vec<String>,
+    mounts: Vec<Mount>,
+    has_network: bool,
+}
+
+fn volume(name: &str, target: String, read_only: bool) -> Mount {
+    Mount {
+        typ: Some(MountType::VOLUME),
+        source: Some(name.into()),
+        target: Some(target),
+        read_only: Some(read_only),
+        volume_options: Some(MountVolumeOptions {
+            no_copy: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+async fn create_job(docker: &Docker, job: Job<'_>) -> Result<(), Error> {
+    remove_container(docker, job.name).await?;
+    if docker
+        .inspect_image(job.image, None::<InspectImageOptions>)
+        .await
+        .is_err()
+    {
+        if job.image == HELPER_IMAGE {
+            build_helper(docker).await?;
+        } else {
+            pull(docker, job.image).await?;
+        }
+    }
+    let body = ContainerCreateBody {
+        image: Some(job.image.into()),
+        entrypoint: Some(job.entrypoint),
+        cmd: Some(job.command),
+        env: Some(job.env),
+        attach_stdout: Some(true),
+        host_config: Some(HostConfig {
+            mounts: Some(job.mounts),
+            network_mode: (!job.has_network).then(|| "none".into()),
+            cap_drop: Some(vec!["ALL".into()]),
+            cap_add: Some(HELPER_CAPABILITIES.map(String::from).into()),
+            security_opt: Some(vec!["no-new-privileges".into()]),
+            memory: Some(512 * 1024 * 1024),
+            // Other services go first when it's busy.
+            cpu_shares: Some(256),
+            pids_limit: Some(200),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let options = CreateContainerOptionsBuilder::new().name(job.name).build();
+    docker.create_container(Some(options), body).await?;
+    Ok(())
+}
+
+/// Runs a job until it's done and returns what it printed. Fails with the last line of that.
+async fn run_job(docker: &Docker, job: Job<'_>) -> Result<String, String> {
+    let name = job.name.to_owned();
+    let work = async {
+        create_job(docker, job).await?;
+        docker
+            .start_container(&name, None::<StartContainerOptions>)
+            .await?;
+        // Asking again and again also survives a connection that can't stay open for hours.
+        let mut failures = 0;
+        let code = loop {
+            sleep(Duration::from_millis(400)).await;
+            let options = None::<InspectContainerOptions>;
+            match docker.inspect_container(&name, options).await {
+                Ok(found) => {
+                    failures = 0;
+                    let state = found.state.unwrap_or_default();
+                    if state.running != Some(true) {
+                        break state.exit_code;
+                    }
+                }
+                Err(error) if failures >= 150 || is_status(&error, 404) => return Err(error),
+                Err(_) => failures += 1,
+            }
+        };
+        Ok((code == Some(0), logs(docker, &name).await?))
+    };
+    let result = work.await.map_err(|error| explain(&error));
+    if let Err(error) = remove_container(docker, &name).await {
+        tracing::warn!(%error, name, "couldn't clean up a job");
+    }
+    let (worked, text) = result?;
+    if worked {
+        return Ok(text);
+    }
+    let last = text.lines().rfind(|line| !line.trim().is_empty());
+    let last = last.unwrap_or("It stopped without saying why.");
+    Err(last.chars().take(1000).collect())
+}
+
+fn backup_job(container: &str) -> String {
+    format!("{container}-backup")
+}
+
+/// Runs a script with all of a service's volumes and the node's backups.
+async fn with_data(
+    docker: &Docker,
+    container: &str,
+    file: &str,
+    script: &str,
+    read_only: bool,
+) -> Result<String, String> {
+    let found = inspect(docker, container)
+        .await
+        .map_err(|error| explain(&error))?;
+    let volumes = found
+        .as_ref()
+        .map(volumes)
+        .ok_or("Start this service once, so that it has data.")?;
+    if volumes.is_empty() {
+        return Err("This service doesn't keep any data.".into());
+    }
+    // Named after where they are in the service, which stays the same on every node.
+    let mounts = volumes.iter().map(|(name, folder)| {
+        let folder = folder.trim_matches('/').replace('/', "_");
+        volume(name, format!("/data/{folder}"), read_only)
+    });
+    let job = Job {
+        name: &backup_job(container),
+        image: HELPER_IMAGE,
+        entrypoint: vec!["bash".into(), "-c".into()],
+        command: vec![script.into()],
+        env: vec![format!("FILE={file}")],
+        mounts: mounts
+            .chain([volume(BACKUPS, "/backups".into(), false)])
+            .collect(),
+        has_network: false,
+    };
+    run_job(docker, job).await
+}
+
+/// Saves a service's volumes to a file on its node, and returns the size of that.
+pub async fn back_up(docker: &Docker, container: &str, file: &str) -> Result<i64, String> {
+    let script = include_str!("scripts/backup.sh");
+    let text = with_data(docker, container, file, script, true).await?;
+    let size = text.lines().rev().find_map(|line| line.trim().parse().ok());
+    size.ok_or_else(|| "The backup has no size.".into())
+}
+
+/// Replaces what's in a service's volumes with a file on its node. The service has to be stopped.
+pub async fn restore(docker: &Docker, container: &str, file: &str) -> Result<(), String> {
+    // Otherwise someone could still change files.
+    remove_container(docker, &helper(container))
+        .await
+        .map_err(|error| explain(&error))?;
+    let script = include_str!("scripts/restore.sh");
+    with_data(docker, container, file, script, false)
+        .await
+        .map(drop)
+}
+
+/// Stops a job that another run of the panel started.
+pub async fn stop_backup(docker: &Docker, container: &str) -> Result<(), Error> {
+    remove_container(docker, &backup_job(container)).await
+}
+
+/// Deletes a backup from a node, also if it isn't complete.
+pub async fn remove_backup(docker: &Docker, file: &str) -> Result<(), String> {
+    let job = Job {
+        name: &format!("{file}-remove"),
+        image: HELPER_IMAGE,
+        entrypoint: vec!["rm".into(), "-f".into()],
+        command: vec![format!("/backups/{file}"), format!("/backups/{file}.part")],
+        env: Vec::new(),
+        mounts: vec![volume(BACKUPS, "/backups".into(), false)],
+        has_network: false,
+    };
+    run_job(docker, job).await.map(drop)
+}
+
+/// Freezes a service, so that its files don't change. Returns whether it was running.
+pub async fn pause(docker: &Docker, container: &str) -> Result<bool, Error> {
+    match docker.pause_container(container).await {
+        Ok(()) => Ok(true),
+        Err(error) if is_status(&error, 409) || is_status(&error, 404) => Ok(false),
+        // Docker also answers this if it isn't running.
+        Err(Error::DockerResponseServerError { message, .. })
+            if message.contains("is not running") =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub async fn unpause(docker: &Docker, container: &str) -> Result<(), Error> {
+    match docker.unpause_container(container).await {
+        Err(Error::DockerResponseServerError { message, .. })
+            if message.contains("is not paused") || message.contains("No such container") =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn rclone<'a>(name: &'a str, command: &[&str], env: Vec<String>, with_backups: bool) -> Job<'a> {
+    let options = [
+        "--log-level=ERROR",
+        "--retries=2",
+        "--low-level-retries=3",
+        "--contimeout=15s",
+        "--s3-no-check-bucket",
+    ];
+    let backups = with_backups.then(|| volume(BACKUPS, "/backups".into(), false));
+    Job {
+        name,
+        image: RCLONE_IMAGE,
+        entrypoint: vec!["rclone".into()],
+        // The command's own options come last, because those win.
+        command: command[..1]
+            .iter()
+            .chain(&options)
+            .chain(&command[1..])
+            .map(|&part| part.into())
+            .collect(),
+        env,
+        mounts: backups.into_iter().collect(),
+        has_network: true,
+    }
+}
+
+/// Runs rclone on a node, which reaches the node's backups in /backups if it's for a service. The
+/// environment has the remote that the arguments use.
+pub async fn run_rclone(
+    docker: &Docker,
+    container: Option<&str>,
+    command: &[&str],
+    env: Vec<String>,
+) -> Result<(), String> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|error| error.to_string())?;
+    // One for a service has a fixed name, so that the panel can find it after a restart.
+    let name = container.map_or_else(
+        || format!("voltadactyl-rclone-{:x}", u64::from_ne_bytes(random)),
+        backup_job,
+    );
+    let job = rclone(&name, command, env, container.is_some());
+    let Err(reason) = run_job(docker, job).await else {
+        return Ok(());
+    };
+    // The end says what's wrong, after the time and what it was doing.
+    let marks = [
+        " ERROR : ",
+        " CRITICAL: ",
+        "api error ",
+        "request send failed, ",
+    ];
+    let reason = marks.iter().fold(&*reason, |reason, mark| {
+        reason.split_once(mark).map_or(reason, |(_, end)| end)
+    });
+    Err(reason.chars().take(300).collect())
+}
+
+/// Reads a backup from the node, or from a bucket with these arguments for rclone.
+pub async fn read_backup(
+    docker: &Docker,
+    file: &str,
+    size: i64,
+    bucket: Option<(&str, Vec<String>)>,
+) -> Result<impl Stream<Item = io::Result<Bytes>> + Send + 'static, String> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|error| error.to_string())?;
+    let name = format!("voltadactyl-read-{:x}", u64::from_ne_bytes(random));
+    let job = match bucket {
+        Some((path, env)) => rclone(&name, &["cat", path], env, false),
+        None => Job {
+            name: &name,
+            image: HELPER_IMAGE,
+            entrypoint: vec!["cat".into()],
+            command: vec![format!("/backups/{file}")],
+            env: Vec::new(),
+            mounts: vec![volume(BACKUPS, "/backups".into(), true)],
+            has_network: false,
+        },
+    };
+    let start = async {
+        create_job(docker, job).await?;
+        let options = AttachContainerOptionsBuilder::new()
+            .stdout(true)
+            .stream(true)
+            .build();
+        let attached = docker.attach_container(&name, Some(options)).await?;
+        docker
+            .start_container(&name, None::<StartContainerOptions>)
+            .await?;
+        Ok(attached.output)
+    };
+    let mut output = match start.await {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = remove_container(docker, &name).await;
+            return Err(explain(&error));
+        }
+    };
+    let docker = docker.clone();
+    Ok(pipe(move |pipe| async move {
+        let mut left = size;
+        loop {
+            let part = tokio::select! {
+                part = output.next() => part,
+                // Someone stopped the download.
+                () = pipe.closed() => {
+                    left = 0;
+                    None
+                }
+            };
+            let Some(part) = part else { break };
+            let part = match part {
+                Ok(LogOutput::StdOut { message }) => Ok(message),
+                Ok(_) => continue,
+                Err(error) => Err(io::Error::other(error)),
+            };
+            left -= part.as_ref().map_or(0, |part| part.len() as i64);
+            // Nobody is listening anymore if this fails.
+            if pipe.send(part).await.is_err() {
+                left = 0;
+                break;
+            }
+        }
+        if left > 0 {
+            let _ = pipe
+                .send(Err(io::Error::other("the backup was cut short")))
+                .await;
+        }
+        if let Err(error) = remove_container(&docker, &name).await {
+            tracing::warn!(%error, "couldn't clean up after reading a backup");
+        }
+    }))
 }
 
 /// A tar archive with one small file.
@@ -551,7 +920,7 @@ pub async fn run(
         Ok(Ok((true, text))) => Ok(plain(&text)),
         Ok(Ok((false, text))) => {
             let last = text.lines().rfind(|line| !line.trim().is_empty());
-            Err(last.unwrap_or("nothing").chars().take(300).collect())
+            Err(last.unwrap_or("nothing").chars().take(1000).collect())
         }
         Ok(Err(Error::DockerResponseServerError {
             status_code: 404 | 409,

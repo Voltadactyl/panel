@@ -9,7 +9,12 @@ import { RemoveButton } from "@/components/remove-button"
 import type { Schedule } from "@/lib/api"
 import { describeCron, WEEKDAYS } from "@/lib/schedule"
 
-const ACTIONS = { start: "Start", stop: "Stop", restart: "Restart" }
+const ACTIONS = {
+  start: "Start",
+  stop: "Stop",
+  restart: "Restart",
+  backup: "Back up",
+}
 const never = () => () => {}
 
 /** What the panel does with a service by itself, and a form to add something. */
@@ -17,12 +22,19 @@ export function Schedules({
   id,
   schedules,
   isGame,
+  permissions,
 }: {
   id: number
   schedules: Schedule[]
   isGame: boolean
+  permissions: string[]
 }) {
-  const [action, setAction] = useState("restart")
+  const choices = [
+    ...(permissions.includes("power") ? ["restart", "start", "stop"] : []),
+    ...(permissions.includes("backups") ? ["backup"] : []),
+    ...(isGame && permissions.includes("console") ? ["command"] : []),
+  ]
+  const [action, setAction] = useState(choices[0])
   const [every, setEvery] = useState("day")
   const timezone = useSyncExternalStore(
     never,
@@ -84,83 +96,91 @@ export function Schedules({
           })}
         </ul>
       )}
-      <ActionForm
-        action={addSchedule.bind(null, id)}
-        submitLabel="Add schedule"
-        savedMessage="Added"
-        onSuccess={() => {
-          // The form itself also goes back to these.
-          setAction("restart")
-          setEvery("day")
-        }}
-        className="max-w-md"
-      >
-        <input type="hidden" name="timezone" value={timezone} />
-        <SelectField
-          label="Do this"
-          name="action"
-          defaultValue="restart"
-          onChange={setAction}
+      {choices.length > 0 && (
+        <ActionForm
+          action={addSchedule.bind(null, id)}
+          submitLabel="Add schedule"
+          savedMessage="Added"
+          onSuccess={() => {
+            // The form itself also goes back to these.
+            setAction(choices[0])
+            setEvery("day")
+          }}
+          className="max-w-md"
         >
-          <option value="restart">Restart</option>
-          <option value="start">Start</option>
-          <option value="stop">Stop</option>
-          {isGame && <option value="command">Send a command</option>}
-        </SelectField>
-        {action === "command" && (
-          <Field
-            label="Command"
-            name="command"
-            required
-            maxLength={1000}
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="say Restarting in 5 minutes"
-          />
-        )}
-        <SelectField
-          label="When"
-          name="every"
-          defaultValue="day"
-          onChange={setEvery}
-        >
-          <option value="hour">Every hour</option>
-          <option value="day">Every day</option>
-          <option value="week">Every week</option>
-          <option value="custom">Other times</option>
-        </SelectField>
-        {every === "week" && (
-          <SelectField label="Day" name="weekday" defaultValue="1">
-            {WEEKDAYS.map(({ day, name }) => (
-              <option key={day} value={day}>
-                {name}
+          <input type="hidden" name="timezone" value={timezone} />
+          <SelectField
+            label="Do this"
+            name="action"
+            defaultValue={choices[0]}
+            hint={
+              action === "backup"
+                ? "The panel keeps the newest 7 of these."
+                : undefined
+            }
+            onChange={setAction}
+          >
+            {choices.map((choice) => (
+              <option key={choice} value={choice}>
+                {ACTIONS[choice as keyof typeof ACTIONS] ?? "Send a command"}
               </option>
             ))}
           </SelectField>
-        )}
-        {(every === "day" || every === "week") && (
-          <Field
-            label="Time"
-            name="time"
-            type="time"
-            required
-            defaultValue="04:00"
-            hint={`In your time zone, ${timezone}`}
-          />
-        )}
-        {every === "custom" && (
-          <Field
-            label="Cron"
-            name="cron"
-            required
-            maxLength={200}
-            autoComplete="off"
-            placeholder="*/30 * * * *"
-            hint={`Minute, hour, day, month and weekday, in the time zone ${timezone}`}
-          />
-        )}
-      </ActionForm>
+          {action === "command" && (
+            <Field
+              label="Command"
+              name="command"
+              required
+              maxLength={1000}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="say Restarting in 5 minutes"
+            />
+          )}
+          <SelectField
+            label="When"
+            name="every"
+            defaultValue="day"
+            onChange={setEvery}
+          >
+            <option value="hour">Every hour</option>
+            <option value="day">Every day</option>
+            <option value="week">Every week</option>
+            <option value="custom">Other times</option>
+          </SelectField>
+          {every === "week" && (
+            <SelectField label="Day" name="weekday" defaultValue="1">
+              {WEEKDAYS.map(({ day, name }) => (
+                <option key={day} value={day}>
+                  {name}
+                </option>
+              ))}
+            </SelectField>
+          )}
+          {(every === "day" || every === "week") && (
+            <Field
+              label="Time"
+              name="time"
+              type="time"
+              required
+              defaultValue="04:00"
+              hint={`In your time zone, ${timezone}`}
+            />
+          )}
+          {every === "custom" && (
+            <Field
+              label="Cron"
+              name="cron"
+              required
+              maxLength={200}
+              autoComplete="off"
+              placeholder="*/30 * * * *"
+              hint={`Minute, hour, day, month and weekday, in the time zone ${timezone}`}
+            />
+          )}
+        </ActionForm>
+      )}
     </section>
   )
 }

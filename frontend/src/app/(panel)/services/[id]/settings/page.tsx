@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import { Suspense } from "react"
 
 import { saveSettings } from "@/app/actions"
+import { NoAccess } from "@/components/no-access"
 import { ActionForm } from "@/components/action-form"
 import {
   GameFields,
@@ -9,7 +10,7 @@ import {
   VariablesField,
 } from "@/components/settings-fields"
 import type { Template } from "@/lib/api"
-import { getService, type ServiceProps } from "@/lib/service"
+import { getService, may, type ServiceProps } from "@/lib/service"
 import { authedApi } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Settings" }
@@ -26,6 +27,7 @@ async function Settings({ params }: ServiceProps) {
   const result = await getService(params)
   if (!result.ok) return null
   const service = result.data
+  if (!may(service, "admin")) return <NoAccess />
   const templates = await authedApi<Template[]>("/templates")
   const template = templates.ok
     ? templates.data.find(({ id }) => id === service.template)
@@ -50,7 +52,14 @@ async function Settings({ params }: ServiceProps) {
           <VariablesField defaultValue={service.variables} />
         )}
         {template?.settings && (
-          <GameFields settings={template.settings} values={service.settings} />
+          <GameFields
+            // These are under Software.
+            settings={template.settings.filter(
+              ({ name }) =>
+                !service.has_software || !["TYPE", "VERSION"].includes(name)
+            )}
+            values={service.settings}
+          />
         )}
         <LimitFields
           memory={service.memory_mb}
