@@ -8,7 +8,7 @@ use axum::{
     http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     AppState, activity::Log, docker, error::ApiError, files::Files, services::Place, templates::Env,
@@ -44,6 +44,12 @@ pub struct Egg {
     pub install: Option<Install>,
     variables: Vec<Variable>,
     pub needs_eula: bool,
+    /// What the game prints once players can join. Only Wings uses this.
+    #[serde(default)]
+    done: Vec<String>,
+    /// Files that only the panel's own work may change. Only Wings uses this.
+    #[serde(default)]
+    denylist: Vec<String>,
 }
 
 /// A file that has to be changed before each start, for example because it has the port.
@@ -79,6 +85,15 @@ fn text(value: &Value) -> String {
         Value::Bool(yes) => u8::from(*yes).to_string(),
         _ => String::new(),
     }
+}
+
+/// Reads one text or a list of them.
+fn texts(value: &Value) -> Vec<String> {
+    let all: Vec<String> = match value {
+        Value::Array(all) => all.iter().map(text).collect(),
+        one => vec![text(one)],
+    };
+    all.into_iter().filter(|text| !text.is_empty()).collect()
 }
 
 /// Reads a part of an egg that can be written as JSON inside a text.
@@ -253,6 +268,8 @@ impl Egg {
                 .filter_map(Variable::read)
                 .collect(),
             needs_eula: features.is_some_and(|features| features.iter().any(|one| one == "eula")),
+            done: texts(&nested(&config["startup"])["done"]),
+            denylist: texts(&egg["file_denylist"]),
         })
     }
 
@@ -357,6 +374,27 @@ impl Egg {
 
     pub fn is_java(&self) -> bool {
         self.startup.contains("java")
+    }
+
+    /// How Wings should start and stop a game, and what to change in its files before that.
+    pub fn for_wings(&self, env: &Env) -> Value {
+        let stop = match self.stop.as_deref() {
+            None => json!({ "type": "stop", "value": "" }),
+            Some(stop) => match stop.strip_prefix('^') {
+                Some(signal) => json!({ "type": "signal", "value": signal.to_uppercase() }),
+                None => json!({ "type": "command", "value": stop }),
+            },
+        };
+        let files = self.files.iter().map(|file| file.for_wings(env));
+        json!({
+            "startup": { "done": self.done, "user_interaction": [], "strip_ansi": false },
+            "stop": stop,
+            "configs": files.collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn denylist(&self) -> &[String] {
+        &self.denylist
     }
 
     /// Prepares a service's files for its next start.

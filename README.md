@@ -56,7 +56,7 @@ voltadactyl reset-password USERNAME
 Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Uptime Kuma, n8n or any Docker image. Open a service to use its console, see its connection details, or stop it.
 
 - **Game servers:** Minecraft, Terraria and Factorio need a public port, which you add on the node's page first.
-- **Eggs:** import games from Pterodactyl or Pelican under **Admin**, **Eggs**, with a link or a file. They then show up next to the other game servers. An egg runs its own script and Docker image, so only import ones you trust. The panel can't change XML config files for you yet.
+- **Eggs:** import games from Pterodactyl or Pelican under **Admin**, **Eggs**, with a link or a file. They then show up next to the other game servers. An egg runs its own script and Docker image, so only import ones you trust. They can also run on [Wings](#wings). The panel can't change XML config files for you yet.
 - **Minecraft networks:** add Velocity, BungeeCord or Waterfall and enter the names of the servers behind it. On those servers, choose to let players join through a proxy. They then trust the proxy and have no public port.
 - **From GitHub:** the panel builds a repository and deploys new commits within about a minute of a push. Without a Dockerfile, it finds out by itself how to run Node.js, Python, PHP, Ruby, Go, Rust and plain websites. If a build fails, the version from before keeps running. Private repositories need an access token.
 - **Go back:** the service's page lists its last versions, and can run an earlier one again without building it. That only changes the code, not the data.
@@ -139,6 +139,15 @@ Nodes are the servers your services run on. The panel's own server is the first 
 - **Moving:** a service can move to another node with its data. It's stopped while its data is copied through the panel, and the old copy is only deleted once the new one runs. If it has a domain, point that to the new server afterwards.
 - **Allocations:** the ports on a node that services can open to the internet. Open a node to add them, as single ports or ranges. A service can then use a free one as its public port.
 - **When a node is offline:** its services keep running, and the panel reconnects by itself.
+
+### Wings
+
+Game servers from eggs can also run on Wings, either the one from [Pterodactyl](https://github.com/pterodactyl/wings) or the one from [Calagopus](https://github.com/calagopus/wings). Choose **Add Wings node** on the **Nodes** page, and run the commands you get on that server. Everything else stays on the other nodes.
+
+- **Which servers:** once there's a node with Wings, new game servers from eggs always go there. Those you already have stay where they are.
+- **Connections:** the panel has to reach Wings on its port (usually 8080) and on its SFTP port, and Wings has to reach the panel. Use HTTPS for both.
+- **Files:** Wings has its own SFTP server, and a service's **Files** page shows how to log in. Accounts with two-factor login can't use it, because Wings can't ask for the code.
+- **Not possible there yet:** moving services, S3 buckets for backups, searching in files, and a shell.
 
 ## Deploy on Dokploy
 

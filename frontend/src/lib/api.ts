@@ -46,6 +46,8 @@ export type Permission =
 export type ServiceDetails = Service & {
   node_id: number
   node_host: string | null
+  /** How to log in to its files, if Wings does that. */
+  wings: { sftp_port: number; name: string } | null
   memory_mb: number | null
   cpus: number | null
   disk_mb: number | null
@@ -172,15 +174,27 @@ export type Node = {
   id: number
   name: string
   local: boolean
+  /** Whether it only runs game servers from eggs, with Wings. */
+  wings: boolean
   online: boolean
   services: number
   cpus: number | null
   memory: number | null
   address: string | null
   docker_version: string | null
+  /** Such as "Wings 1.13.6". */
+  wings_version: string | null
   /** Where new backups go. Nothing means the node itself. */
   bucket_id: number | null
   error: string | null
+}
+
+/** What someone needs to install Wings on a node. */
+export type WingsSetup = {
+  config: string
+  is_encrypted: boolean
+  behind_proxy: boolean
+  host: string | null
 }
 
 /** The databases a service has, and the database services that can hold more. */

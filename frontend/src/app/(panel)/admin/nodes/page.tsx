@@ -60,16 +60,29 @@ async function Nodes() {
         <div>
           <h1 className="wordmark text-4xl">Nodes</h1>
           <p className="mt-3 text-muted-foreground">
-            The servers your services run on.
+            The servers your services run on. Nodes with Wings run the game
+            servers from eggs.
           </p>
         </div>
         {isAdmin && (
-          <Link
-            href="/admin/nodes/new"
-            className={buttonVariants({ size: "lg", className: "px-4" })}
-          >
-            Add node
-          </Link>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Link
+              href="/admin/nodes/new/wings"
+              className={buttonVariants({
+                size: "lg",
+                variant: "outline",
+                className: "px-4",
+              })}
+            >
+              Add Wings node
+            </Link>
+            <Link
+              href="/admin/nodes/new"
+              className={buttonVariants({ size: "lg", className: "px-4" })}
+            >
+              Add node
+            </Link>
+          </div>
         )}
       </div>
       {result.ok ? (
@@ -134,9 +147,9 @@ function NodeTable({ nodes, isAdmin }: { nodes: Node[]; isAdmin: boolean }) {
                 <>
                   {node.cpus} {node.cpus === 1 ? "core" : "cores"},{" "}
                   {formatBytes(node.memory)}
-                  {node.docker_version && (
+                  {(node.wings_version || node.docker_version) && (
                     <span className="block text-sm">
-                      Docker {node.docker_version}
+                      {node.wings_version ?? `Docker ${node.docker_version}`}
                     </span>
                   )}
                 </>

@@ -6,7 +6,7 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, State},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use bollard::Docker;
@@ -19,7 +19,9 @@ use crate::{
     buckets::Bucket,
     docker,
     error::ApiError,
+    nodes::Host,
     services::{self, Claimed},
+    wings,
 };
 
 /// How many backups people can make of one service, on top of the scheduled ones.
@@ -27,7 +29,7 @@ const MOST: i64 = 10;
 /// How many scheduled backups to keep of one service.
 const KEEP: i64 = 7;
 
-const COLUMNS: &str = "backups.id, node_id, bucket_id, file, automatic, size, error,
+const COLUMNS: &str = "backups.id, service_id, node_id, bucket_id, file, automatic, size, error,
     (SELECT bucket FROM buckets WHERE buckets.id = bucket_id) AS bucket,
     (SELECT name FROM nodes WHERE nodes.id = node_id) AS node,
     extract(epoch FROM created_at)::bigint AS created_at, finished_at IS NOT NULL AS finished";
@@ -35,6 +37,8 @@ const COLUMNS: &str = "backups.id, node_id, bucket_id, file, automatic, size, er
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Backup {
     id: i64,
+    #[serde(skip)]
+    service_id: i64,
     #[serde(skip)]
     node_id: i64,
     #[serde(skip)]
@@ -99,10 +103,15 @@ impl Backup {
                 .await
                 .map_err(ApiError::Docker)?;
         } else {
-            let docker = state.nodes.docker(self.node_id).await?;
-            docker::remove_backup(&docker, &self.file)
-                .await
-                .map_err(ApiError::Docker)?;
+            match state.nodes.host(self.node_id).await? {
+                Host::Docker(docker) => docker::remove_backup(&docker, &self.file)
+                    .await
+                    .map_err(ApiError::Docker)?,
+                Host::Wings(wings) => {
+                    let server = services::locate(state, self.service_id).await?.1;
+                    wings.delete_backup(&server, &self.file).await?;
+                }
+            }
         }
         sqlx::query("DELETE FROM backups WHERE id = $1")
             .bind(self.id)
@@ -171,7 +180,10 @@ impl Making {
             .bind(id)
             .execute(&state.db)
             .await?;
-        let file = format!("{}-{}.tar.gz", service.container, random_hex(6)?);
+        let file = match service.host {
+            Host::Docker(_) => format!("{}-{}.tar.gz", service.container, random_hex(6)?),
+            Host::Wings(_) => wings::new_uuid()?,
+        };
         let (id, bucket_id): (i64, Option<i64>) = sqlx::query_as(
             "INSERT INTO backups (service_id, node_id, bucket_id, file, automatic)
              SELECT $1, nodes.id, nodes.bucket_id, $3, $4 FROM nodes WHERE nodes.id = $2
@@ -200,10 +212,7 @@ impl Making {
         let result = self.make().await;
         if let Err(reason) = &result {
             tracing::warn!(reason, service = self.service.name, "a backup failed");
-            let docker = &self.service.docker;
-            if let Err(reason) = docker::remove_backup(docker, &self.file).await {
-                tracing::warn!(reason, "couldn't clean up after a failed backup");
-            }
+            clean_up(&self.service, &self.file).await;
         }
         let saved = sqlx::query(
             "UPDATE backups SET finished_at = now(), size = $2, error = $3 WHERE id = $1",
@@ -221,11 +230,18 @@ impl Making {
 
     async fn make(&self) -> Result<i64, String> {
         let Claimed {
-            docker, container, ..
+            host, container, ..
         } = &self.service;
-        let hold = Hold::on(&self.service).await?;
+        let docker = match host {
+            Host::Docker(docker) => docker,
+            Host::Wings(wings) => {
+                let size = wings.back_up(container, &self.file).await?;
+                return Ok(size.unwrap_or(0));
+            }
+        };
+        let hold = Hold::on(docker, &self.service).await?;
         let made = docker::back_up(docker, container, &self.file).await;
-        hold.release(&self.service).await;
+        hold.release(docker, &self.service).await;
         let size = made?;
         if let Some(bucket) = &self.bucket {
             let file = format!("/backups/{}", self.file);
@@ -235,6 +251,20 @@ impl Making {
                 .map_err(|reason| format!("The bucket didn't take it: {reason}"))?;
         }
         Ok(size)
+    }
+}
+
+/// Deletes what's left of a backup that didn't work.
+async fn clean_up(service: &Claimed, file: &str) {
+    let removed: Result<(), String> = match &service.host {
+        Host::Docker(docker) => docker::remove_backup(docker, file).await,
+        Host::Wings(wings) => wings
+            .delete_backup(&service.container, file)
+            .await
+            .map_err(Into::into),
+    };
+    if let Err(reason) = removed {
+        tracing::warn!(reason, "couldn't clean up after a failed backup");
     }
 }
 
@@ -248,10 +278,8 @@ enum Hold {
 }
 
 impl Hold {
-    async fn on(service: &Claimed) -> Result<Self, String> {
-        let Claimed {
-            docker, container, ..
-        } = service;
+    async fn on(docker: &Docker, service: &Claimed) -> Result<Self, String> {
+        let container = &service.container;
         if service.template == "minecraft" {
             let script = "rcon-cli save-off && rcon-cli save-all flush";
             let saved = docker::run(docker, container, script, Vec::new()).await;
@@ -267,11 +295,11 @@ impl Hold {
         }
     }
 
-    async fn release(self, service: &Claimed) {
+    async fn release(self, docker: &Docker, service: &Claimed) {
         match self {
             Self::Stopped => {}
             Self::Paused | Self::NotSaving => {
-                release(&service.docker, &service.container, &service.template).await;
+                release(docker, &service.container, &service.template).await;
             }
         }
     }
@@ -325,8 +353,12 @@ pub async fn restore(
 
 async fn put_back(service: &Claimed, file: &str, bucket: Option<Bucket>) -> Result<(), String> {
     let Claimed {
-        docker, container, ..
+        host, container, ..
     } = service;
+    let docker = match host {
+        Host::Docker(docker) => docker,
+        Host::Wings(wings) => return wings.restore(container, file).await,
+    };
     let is_from_bucket = bucket.is_some();
     if let Some(bucket) = bucket {
         let target = format!("/backups/{file}");
@@ -379,6 +411,26 @@ pub async fn download(
 ) -> Result<Response, ApiError> {
     let backup = find(&state, id, backup).await?;
     let size = backup.check_complete()?;
+    let (host, container) = services::locate(&state, id).await?;
+    if let Host::Wings(wings) = host {
+        let response = wings.read_backup(&container, &backup.file).await?;
+        let name = services::name_of(&state, id).await?;
+        log.write("Downloaded a backup of", &name).await;
+        let size = response.content_length();
+        let mut answer = Body::from_stream(response.bytes_stream()).into_response();
+        let headers = answer.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/gzip"),
+        );
+        if let Some(size) = size {
+            headers.insert(header::CONTENT_LENGTH, size.into());
+        }
+        let file = format!("attachment; filename=\"{name}-{}.tar.gz\"", backup.id);
+        let file = file.parse().map_err(ApiError::internal)?;
+        headers.insert(header::CONTENT_DISPOSITION, file);
+        return Ok(answer);
+    }
     let docker = match backup.bucket_id {
         Some(_) => state.nodes.docker(state.nodes.local).await?,
         None => state.nodes.docker(backup.node_id).await?,
@@ -434,14 +486,13 @@ pub async fn recover(state: AppState) {
                 left.push((service, id, file));
                 continue;
             };
-            let docker = &claimed.docker;
-            if let Err(error) = docker::stop_backup(docker, &claimed.container).await {
-                tracing::warn!(%error, "couldn't stop an old backup");
+            if let Host::Docker(docker) = &claimed.host {
+                if let Err(error) = docker::stop_backup(docker, &claimed.container).await {
+                    tracing::warn!(%error, "couldn't stop an old backup");
+                }
+                release(docker, &claimed.container, &claimed.template).await;
             }
-            release(docker, &claimed.container, &claimed.template).await;
-            if let Err(reason) = docker::remove_backup(docker, &file).await {
-                tracing::warn!(reason, "couldn't delete an old backup");
-            }
+            clean_up(&claimed, &file).await;
             let saved = sqlx::query(
                 "UPDATE backups SET finished_at = now(), error = 'The panel stopped halfway.'
                  WHERE id = $1",

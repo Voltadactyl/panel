@@ -73,7 +73,14 @@ type Task =
 type Outcome = Promise<{ error?: string }>
 
 /** The files of a service. The address says which folder or file is open. */
-export function FileManager({ id }: { id: number }) {
+export function FileManager({
+  id,
+  onWings = false,
+}: {
+  id: number
+  /** Wings can't search, and packs files in its own way. */
+  onWings?: boolean
+}) {
   const query = useSearchParams()
   const path = query.get("path") ?? ""
   const file = query.get("file")
@@ -81,11 +88,19 @@ export function FileManager({ id }: { id: number }) {
   return file ? (
     <Editor key={file} id={id} path={file} />
   ) : (
-    <Folder key={path} id={id} path={path} />
+    <Folder key={path} id={id} path={path} onWings={onWings} />
   )
 }
 
-function Folder({ id, path }: { id: number; path: string }) {
+function Folder({
+  id,
+  path,
+  onWings,
+}: {
+  id: number
+  path: string
+  onWings: boolean
+}) {
   const base = usePathname()
   const [data, setData] = useState<Data>()
   const [error, setError] = useState<string>()
@@ -253,7 +268,10 @@ function Folder({ id, path }: { id: number; path: string }) {
 
       {data && <Trail data={data} href={(path) => at("path", path)} />}
       {data && (
-        <SearchBar find={find} pending={!!search && !search.found}>
+        <SearchBar
+          find={onWings ? undefined : find}
+          pending={!!search && !search.found}
+        >
           {picked.length > 0 && !search && (
             <Button
               variant="outline"
@@ -386,6 +404,7 @@ function Folder({ id, path }: { id: number; path: string }) {
       )}
       {data && (
         <TaskDialog
+          onWings={onWings}
           id={id}
           folder={data.path}
           task={task}
@@ -426,39 +445,42 @@ function SearchBar({
   pending,
   children,
 }: {
-  find: (text: string) => void
+  /** Left out if searching isn't possible. */
+  find?: (text: string) => void
   pending: boolean
   children: React.ReactNode
 }) {
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2">
-      <form
-        role="search"
-        onSubmit={(event) => {
-          event.preventDefault()
-          const text = new FormData(event.currentTarget).get("text")
-          find(String(text ?? "").trim())
-        }}
-        className="flex w-full max-w-md gap-2"
-      >
-        <Input
-          name="text"
-          type="search"
-          aria-label="Search in this folder"
-          placeholder="Search names and text in this folder"
-          minLength={2}
-          maxLength={60}
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          // Clearing it brings the folder back.
-          onChange={({ target }) => !target.value && find("")}
-        />
-        <Button type="submit" variant="outline" disabled={pending}>
-          <Icon icon={Search01Icon} />
-          {pending ? "Searching…" : "Search"}
-        </Button>
-      </form>
+      {find && (
+        <form
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const text = new FormData(event.currentTarget).get("text")
+            find(String(text ?? "").trim())
+          }}
+          className="flex w-full max-w-md gap-2"
+        >
+          <Input
+            name="text"
+            type="search"
+            aria-label="Search in this folder"
+            placeholder="Search names and text in this folder"
+            minLength={2}
+            maxLength={60}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            // Clearing it brings the folder back.
+            onChange={({ target }) => !target.value && find("")}
+          />
+          <Button type="submit" variant="outline" disabled={pending}>
+            <Icon icon={Search01Icon} />
+            {pending ? "Searching…" : "Search"}
+          </Button>
+        </form>
+      )}
       {children}
     </div>
   )
@@ -623,9 +645,10 @@ function Actions({
   )
 }
 
-function suggestion(task: Task): string | undefined {
+function suggestion(task: Task, onWings: boolean): string | undefined {
   if (task.kind === "zip") {
-    return `${task.names.length === 1 ? task.names[0] : "files"}.zip`
+    const name = task.names.length === 1 ? task.names[0] : "files"
+    return `${name}.${onWings ? "tar.gz" : "zip"}`
   }
   if (task.kind === "unzip") return withoutEnding(task.entry.name)
   return "entry" in task ? task.entry.name : undefined
@@ -636,6 +659,7 @@ function TaskDialog({
   id,
   folder,
   task,
+  onWings,
   close,
   reload,
   follow,
@@ -643,6 +667,7 @@ function TaskDialog({
   id: number
   folder: string
   task?: Task
+  onWings: boolean
   close: () => void
   reload: () => void
   /** Shows how the work that just started goes. */
@@ -759,7 +784,7 @@ function TaskDialog({
                   autoComplete="off"
                   autoCapitalize="none"
                   spellCheck={false}
-                  defaultValue={suggestion(task)}
+                  defaultValue={suggestion(task, onWings)}
                 />
                 {task.kind === "link" && (
                   <DialogDescription>

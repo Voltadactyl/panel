@@ -25,13 +25,14 @@ async function Files({ params }: ServiceProps) {
   ])
   if (!result.ok) return null
   if (!may(result.data, "files")) return <NoAccess />
-  const { id } = result.data
-  const port = process.env.SFTP_PORT
+  const { id, wings, node_host } = result.data
+  // Wings has its own SFTP server on the node.
+  const port = wings ? String(wings.sftp_port) : process.env.SFTP_PORT
   const username = session.ok ? session.data.user?.username : undefined
 
   return (
     <>
-      <FileManager id={id} />
+      <FileManager id={id} onWings={!!wings} />
       <section>
         <h2 className="text-xl font-bold">SFTP</h2>
         {port ? (
@@ -41,11 +42,15 @@ async function Files({ params }: ServiceProps) {
               or WinSCP. The password is the one of your panel account.
             </p>
             <dl className="border-t">
-              <Copyable label="Host" value={host} secret={false} />
+              <Copyable
+                label="Host"
+                value={(wings && node_host) || host}
+                secret={false}
+              />
               <Copyable label="Port" value={port} secret={false} />
               <Copyable
                 label="Username"
-                value={`${username}.${id}`}
+                value={`${username}.${wings?.name ?? id}`}
                 secret={false}
               />
             </dl>

@@ -1,3 +1,7 @@
+mod on_wings;
+
+pub use on_wings::{by_short, egg_for_wings, for_wings};
+
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
@@ -26,9 +30,12 @@ use crate::{
     eggs::Egg,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
-    members, nodes, players, properties, registries,
+    members,
+    nodes::{self, Host},
+    players, properties, registries,
     secrets::Sealed,
     templates::{self, Detail, Env},
+    wings::{self, Wings},
 };
 
 /// Something the panel is doing to a service, or the reason that starting it failed.
@@ -212,7 +219,7 @@ impl Row {
 
     fn place(&self, docker: &Docker) -> Place {
         Place {
-            docker: docker.clone(),
+            host: Host::Docker(docker.clone()),
             container: self.container.clone(),
             name: self.name.clone(),
         }
@@ -352,12 +359,21 @@ pub struct Service {
 }
 
 #[derive(Serialize)]
+struct WingsLogin {
+    sftp_port: i32,
+    /// What comes after someone's own username.
+    name: String,
+}
+
+#[derive(Serialize)]
 pub struct ServiceDetails {
     #[serde(flatten)]
     service: Service,
     node_id: i64,
     /// The address of the node, unless it's the panel's own server.
     node_host: Option<String>,
+    /// How to log in to its files, if Wings does that.
+    wings: Option<WingsLogin>,
     connection: Vec<Detail>,
     memory_mb: Option<i32>,
     cpus: Option<f64>,
@@ -439,18 +455,31 @@ async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
         .ok_or(ApiError::NotFound("This service no longer exists."))
 }
 
-/// The service's Docker and the name of its container there.
-pub async fn locate(state: &AppState, id: i64) -> Result<(Docker, String), ApiError> {
+/// What runs a service, and the name of its container there.
+pub async fn locate(state: &AppState, id: i64) -> Result<(Host, String), ApiError> {
     let row = find(state, id).await?;
-    Ok((state.nodes.docker(row.node_id).await?, row.container))
+    Ok((state.nodes.host(row.node_id).await?, row.container))
 }
 
 /// Whether a service's container runs right now.
 pub async fn is_up(state: &AppState, id: i64) -> Result<bool, ApiError> {
-    let (docker, container) = locate(state, id).await?;
-    docker::is_running(&docker, &container)
-        .await
-        .map_err(ApiError::internal)
+    let (host, container) = locate(state, id).await?;
+    match host {
+        Host::Docker(docker) => docker::is_running(&docker, &container)
+            .await
+            .map_err(ApiError::internal),
+        Host::Wings(wings) => Ok(wings.is_running(&container).await?),
+    }
+}
+
+/// Stops a service's container, wherever it is.
+async fn stop_on(host: &Host, container: &str) -> Result<(), ApiError> {
+    match host {
+        Host::Docker(docker) => docker::stop(docker, container)
+            .await
+            .map_err(ApiError::internal),
+        Host::Wings(wings) => Ok(wings.stop(container).await?),
+    }
 }
 
 /// Checks that a service can get this command, without sending it.
@@ -461,7 +490,7 @@ pub async fn takes_command(state: &AppState, id: i64, command: &str) -> Result<(
 
 /// A service that nothing else can happen to in the meantime.
 pub struct Claimed {
-    pub docker: Docker,
+    pub host: Host,
     pub container: String,
     pub name: String,
     pub template: String,
@@ -474,7 +503,7 @@ pub async fn claim(state: &AppState, id: i64, doing: &'static str) -> Result<Cla
     // Loaded after claiming it, because it could have just moved.
     let row = find(state, id).await?;
     Ok(Claimed {
-        docker: state.nodes.docker(row.node_id).await?,
+        host: state.nodes.host(row.node_id).await?,
         container: row.container,
         name: row.name,
         template: row.template,
@@ -510,7 +539,7 @@ pub async fn change_env(
 
 /// Where the files of a service are.
 pub struct Place {
-    pub docker: Docker,
+    pub host: Host,
     pub container: String,
     pub name: String,
 }
@@ -526,7 +555,7 @@ pub async fn files(state: &AppState, id: i64) -> Result<Place, ApiError> {
         ));
     }
     Ok(Place {
-        docker: state.nodes.docker(row.node_id).await?,
+        host: state.nodes.host(row.node_id).await?,
         container: row.container,
         name: row.name,
     })
@@ -535,13 +564,16 @@ pub async fn files(state: &AppState, id: i64) -> Result<Place, ApiError> {
 /// The name of a service on a node that can be reached.
 pub async fn name(state: &AppState, id: i64) -> Result<String, ApiError> {
     let row = find(state, id).await?;
-    state.nodes.docker(row.node_id).await?;
+    state.nodes.host(row.node_id).await?;
     Ok(row.name)
 }
 
 /// The state of every container on a node, or nothing if it's offline.
 async fn states(state: &AppState, node: i64) -> Option<HashMap<String, String>> {
-    let docker = state.nodes.docker(node).await.ok()?;
+    let docker = match state.nodes.host(node).await.ok()? {
+        Host::Docker(docker) => docker,
+        Host::Wings(wings) => return Some(states_of(&servers(&wings).await?)),
+    };
     match timeout(Duration::from_secs(4), docker::states(&docker)).await {
         Ok(Ok(states)) => Some(states),
         Ok(Err(error)) => {
@@ -550,6 +582,30 @@ async fn states(state: &AppState, node: i64) -> Option<HashMap<String, String>> 
         }
         Err(_) => None,
     }
+}
+
+/// The servers on a node with Wings, or nothing if that doesn't answer soon.
+async fn servers(wings: &Wings) -> Option<Vec<wings::Server>> {
+    match timeout(Duration::from_secs(4), wings.servers()).await {
+        Ok(Ok(servers)) => Some(servers),
+        Ok(Err(problem)) => {
+            tracing::warn!(?problem, "couldn't list the servers on Wings");
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// The states of servers on Wings, in the words of Docker.
+fn states_of(servers: &[wings::Server]) -> HashMap<String, String> {
+    let state = |server: &wings::Server| match server.is_offline() {
+        true => "exited",
+        false => "running",
+    };
+    let servers = servers.iter();
+    servers
+        .map(|server| (server.uuid().into(), state(server).into()))
+        .collect()
 }
 
 /// A game server that has a name to join with.
@@ -626,13 +682,25 @@ pub async fn set_address(
     Ok(row.name)
 }
 
+/// Where to find out what a running service uses. Wings measures that itself.
+pub enum Measured {
+    Docker(Docker),
+    Wings(wings::Usage),
+}
+
+/// The same for all services of a node.
+enum Known {
+    Docker(Docker),
+    Wings(HashMap<String, wings::Usage>),
+}
+
 /// A service whose container runs right now.
 pub struct Running {
     pub id: i64,
     pub template: String,
     pub port: i32,
     pub container: String,
-    pub docker: Docker,
+    pub source: Measured,
 }
 
 /// Every service that runs on a node that can be reached.
@@ -643,8 +711,19 @@ pub async fn running(state: &AppState) -> Result<Vec<Running>, ApiError> {
         .await?;
     let nodes: HashSet<i64> = rows.iter().map(|row| row.node_id).collect();
     let load = async |node| {
-        let docker = state.nodes.docker(node).await.ok()?;
-        Some((node, (docker, states(state, node).await?)))
+        Some(match state.nodes.host(node).await.ok()? {
+            Host::Docker(docker) => {
+                let states = states(state, node).await?;
+                (node, (states, Known::Docker(docker)))
+            }
+            Host::Wings(wings) => {
+                let servers = servers(&wings).await?;
+                let states = states_of(&servers);
+                let usage = servers.into_iter();
+                let usage = usage.map(|server| (server.uuid().to_owned(), server.utilization));
+                (node, (states, Known::Wings(usage.collect())))
+            }
+        })
     };
     let nodes: HashMap<_, _> = join_all(nodes.into_iter().map(load))
         .await
@@ -652,13 +731,19 @@ pub async fn running(state: &AppState) -> Result<Vec<Running>, ApiError> {
         .flatten()
         .collect();
     let running = rows.into_iter().filter_map(|row| {
-        let (docker, states) = nodes.get(&row.node_id)?;
-        (states.get(&row.container)? == "running").then(|| Running {
+        let (states, known) = nodes.get(&row.node_id)?;
+        if states.get(&row.container)? != "running" {
+            return None;
+        }
+        Some(Running {
             id: row.id,
             template: row.template,
             port: row.port,
+            source: match known {
+                Known::Docker(docker) => Measured::Docker(docker.clone()),
+                Known::Wings(usage) => Measured::Wings(usage.get(&row.container)?.clone()),
+            },
             container: row.container,
-            docker: docker.clone(),
         })
     });
     Ok(running.collect())
@@ -740,6 +825,15 @@ pub async fn show(
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
     let states = states(&state, row.node_id).await;
     let egg = row.egg.as_ref();
+    let sftp_port: Option<i32> =
+        sqlx::query_scalar("SELECT sftp_port FROM wings WHERE node_id = $1")
+            .bind(row.node_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let wings = sftp_port.map(|sftp_port| WingsLogin {
+        sftp_port,
+        name: wings::short(&row.container).into(),
+    });
     let install_log = state.runtime.installs().get(&id).cloned();
     let has_properties = egg.map_or_else(
         || properties::path(&row.template).is_some(),
@@ -761,6 +855,7 @@ pub async fn show(
     let cpus = row.cpu_millis.map(|millis| f64::from(millis) / 1000.0);
     let (node_id, node_host) = (row.node_id, row.node_host.clone());
     let mut details = ServiceDetails {
+        wings,
         permissions: permissions.unwrap_or_default(),
         kind: match egg {
             Some(_) => Some("game"),
@@ -1178,7 +1273,14 @@ pub async fn create(
     } else {
         None
     };
-    let node = new.node_id.unwrap_or(state.nodes.local);
+    let first_wings = nodes::first_wings(&state.db).await?;
+    let node = match (new.node_id, &egg) {
+        (Some(node), _) => node,
+        (None, Some(_)) => first_wings.unwrap_or(state.nodes.local),
+        (None, None) => state.nodes.local,
+    };
+    let is_wings = nodes::has_wings(&state.db, node).await?;
+    on_wings::check(egg.as_ref(), is_wings, first_wings.is_some())?;
     let (public_port, domain) = new
         .access
         .check(&state, &new.template, &env, node, None)
@@ -1187,14 +1289,18 @@ pub async fn create(
         Some(_) => new.access.check_extra(&state, node, None).await?,
         None => None,
     };
-    state.nodes.docker(node).await?;
+    state.nodes.host(node).await?;
     let source = if new.template == GITHUB {
         Some(new.source.check(Sealed(String::new())).await?)
     } else {
         None
     };
     let image = source.as_ref().map_or(image, |source| source.repo.clone());
-    let container = format!("voltadactyl-{}-{}", new.name, random_hex(4)?);
+    let container = if is_wings {
+        wings::new_uuid()?
+    } else {
+        format!("voltadactyl-{}-{}", new.name, random_hex(4)?)
+    };
     let query = format!(
         "INSERT INTO services (name, template, image, port, public_port, domain, env, container, node_id,
                                memory_mb, cpu_millis, disk_mb, egg, extra_ports)
@@ -1782,6 +1888,14 @@ async fn check_disks(state: &AppState) -> Result<(), ApiError> {
         nodes.entry(row.node_id).or_default().push(row);
     }
     let check = async |(node, rows): (i64, Vec<Row>)| {
+        // It also stops people from using more than they may.
+        if let Ok(wings) = state.nodes.wings(node) {
+            for server in servers(&wings).await.unwrap_or_default() {
+                let used = server.utilization.disk_bytes;
+                state.runtime.disks().insert(server.uuid().into(), used);
+            }
+            return;
+        }
         let Some(socket) = state.nodes.socket(node).await else {
             return;
         };
@@ -1852,11 +1966,11 @@ fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
     let claim = state.runtime.claim(row.id, doing)?;
     let state = state.clone();
     tokio::spawn(async move {
-        let Ok(docker) = state.nodes.docker(row.node_id).await else {
+        let Ok(host) = state.nodes.host(row.node_id).await else {
             return claim.fail("The panel can't reach this node.".into());
         };
         let name = row.name.clone();
-        if let Err(reason) = launch(&state, &docker, row).await {
+        if let Err(reason) = launch(&state, &host, row).await {
             tracing::error!(reason, name, "couldn't start a service");
             claim.fail(reason);
         }
@@ -1865,8 +1979,12 @@ fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
 }
 
 /// Starts a service. Games from eggs are installed first if they aren't yet.
-async fn launch(state: &AppState, docker: &Docker, row: Row) -> Result<(), String> {
+async fn launch(state: &AppState, host: &Host, row: Row) -> Result<(), String> {
     let explain = |error: bollard::errors::Error| docker::explain(&error);
+    let docker = match host {
+        Host::Docker(docker) => docker,
+        Host::Wings(wings) => return on_wings::launch(state, wings, &row).await,
+    };
     if row.template == compose::TEMPLATE {
         return run_stack(state, docker, &row, false).await;
     }
@@ -1999,7 +2117,7 @@ pub async fn start(
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     row.check_active()?;
-    state.nodes.docker(row.node_id).await?;
+    state.nodes.host(row.node_id).await?;
     let name = row.name.clone();
     start_in_background(&state, row)?;
     log.write("Started service", &name).await;
@@ -2014,7 +2132,7 @@ pub async fn reinstall(
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     row.check_active()?;
-    let docker = state.nodes.docker(row.node_id).await?;
+    let host = state.nodes.host(row.node_id).await?;
     let claim = state.runtime.claim(id, "reinstalling")?;
     // First, so that it's also installed again if this is cut short.
     sqlx::query("UPDATE services SET installed = FALSE WHERE id = $1")
@@ -2025,9 +2143,12 @@ pub async fn reinstall(
     tokio::spawn(async move {
         let work = async {
             let explain = |error| docker::explain(&error);
-            docker::remove(&docker, &row.container)
-                .await
-                .map_err(explain)?;
+            match &host {
+                Host::Docker(docker) => docker::remove(docker, &row.container)
+                    .await
+                    .map_err(explain)?,
+                Host::Wings(wings) => on_wings::empty(wings, &row.container).await?,
+            }
             if let Err(error) = databases::forget(&state, id).await {
                 tracing::error!(%error, id, "couldn't forget the databases on a service");
             }
@@ -2039,7 +2160,7 @@ pub async fn reinstall(
                 installed: false,
                 ..row
             };
-            launch(&state, &docker, row).await
+            launch(&state, &host, row).await
         };
         if let Err(reason) = work.await {
             tracing::error!(reason, id, "couldn't reinstall a service");
@@ -2072,6 +2193,13 @@ pub async fn move_to(
     if row.template == compose::TEMPLATE {
         return Err(ApiError::Conflict(
             "Services from a Compose file can't move to another node yet.",
+        ));
+    }
+    if nodes::has_wings(&state.db, row.node_id).await?
+        || nodes::has_wings(&state.db, new.node_id).await?
+    {
+        return Err(ApiError::Conflict(
+            "Services can't move to or from a node with Wings yet.",
         ));
     }
     let from = state.nodes.docker(row.node_id).await?;
@@ -2199,12 +2327,11 @@ pub async fn suspend(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    let docker = state.nodes.docker(row.node_id).await?;
+    let host = state.nodes.host(row.node_id).await?;
     let _claim = state.runtime.claim(id, "stopping")?;
-    docker::stop(&docker, &row.container)
-        .await
-        .map_err(ApiError::internal)?;
+    stop_on(&host, &row.container).await?;
     set_suspended(&state, id, true).await?;
+    sync(&state, &row).await;
     log.write("Suspended service", &row.name).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2217,8 +2344,19 @@ pub async fn unsuspend(
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     set_suspended(&state, id, false).await?;
+    sync(&state, &row).await;
     log.write("Unsuspended service", &row.name).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Tells Wings that something changed, if it has the service. It also asks for this before each
+/// start, so it's fine if that doesn't work.
+async fn sync(state: &AppState, row: &Row) {
+    if let Ok(wings) = state.nodes.wings(row.node_id)
+        && let Err(problem) = wings.sync(&row.container).await
+    {
+        tracing::warn!(?problem, id = row.id, "couldn't update a server on Wings");
+    }
 }
 
 async fn set_suspended(state: &AppState, id: i64, suspended: bool) -> Result<(), ApiError> {
@@ -2311,6 +2449,7 @@ pub async fn set_settings(
             .bind(new.limits.disk_mb)
             .execute(&state.db)
             .await?;
+        sync(&state, &row).await;
         log.write("Changed the disk limit of", &row.name).await;
     }
     if (memory_mb, cpu_millis, &env, &image)
@@ -2343,27 +2482,32 @@ async fn change(
     let work = async move {
         let claim = claim;
         let mut row = find(&state, id).await?;
-        let docker = state.nodes.docker(row.node_id).await?;
+        let host = state.nodes.host(row.node_id).await?;
         let old = row.clone();
         edit(&mut row);
         let mut transaction = state.db.begin().await?;
-        sqlx::query(
-            "UPDATE services SET public_port = $2, domain = $3, env = $4, memory_mb = $5,
-                                 cpu_millis = $6, image = $7, port = $8, extra_ports = $9
-             WHERE id = $1",
-        )
-        .bind(id)
-        .bind(row.public_port)
-        .bind(&row.domain)
-        .bind(&row.env)
-        .bind(row.memory_mb)
-        .bind(row.cpu_millis)
-        .bind(&row.image)
-        .bind(row.port)
-        .bind(&row.extra_ports)
-        .execute(&mut *transaction)
-        .await
-        .map_err(taken)?;
+        save(&mut transaction, &row).await?;
+        let docker = match host {
+            Host::Docker(docker) => docker,
+            Host::Wings(wings) => {
+                // Wings asks the panel for the new settings, so they have to be there first.
+                transaction.commit().await?;
+                let Err(reason) = on_wings::apply(&wings, &row).await else {
+                    return Ok(());
+                };
+                save(&mut *state.db.acquire().await?, &old).await?;
+                // It was running, because otherwise there's little that can go wrong.
+                let back = async {
+                    wings.stop(&old.container).await?;
+                    wings.sync(&old.container).await?;
+                    wings.start(&old.container).await
+                };
+                if let Err(reason) = back.await {
+                    tracing::error!(reason, id, "couldn't go back to the old settings");
+                }
+                return Err(ApiError::Docker(reason));
+            }
+        };
         if row.template == compose::TEMPLATE {
             transaction.commit().await?;
             let is_running = docker::is_running(&docker, &row.container)
@@ -2397,17 +2541,37 @@ async fn change(
     tokio::spawn(work).await.map_err(ApiError::internal)?
 }
 
+/// Saves what someone can change about a service.
+async fn save(db: &mut PgConnection, row: &Row) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE services SET public_port = $2, domain = $3, env = $4, memory_mb = $5,
+                             cpu_millis = $6, image = $7, port = $8, extra_ports = $9
+         WHERE id = $1",
+    )
+    .bind(row.id)
+    .bind(row.public_port)
+    .bind(&row.domain)
+    .bind(&row.env)
+    .bind(row.memory_mb)
+    .bind(row.cpu_millis)
+    .bind(&row.image)
+    .bind(row.port)
+    .bind(&row.extra_ports)
+    .execute(db)
+    .await
+    .map_err(taken)?;
+    Ok(())
+}
+
 pub async fn stop(
     State(state): State<AppState>,
     log: Log,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    let docker = state.nodes.docker(row.node_id).await?;
+    let host = state.nodes.host(row.node_id).await?;
     let _claim = state.runtime.claim(id, "stopping")?;
-    docker::stop(&docker, &row.container)
-        .await
-        .map_err(ApiError::internal)?;
+    stop_on(&host, &row.container).await?;
     log.write("Stopped service", &row.name).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2419,11 +2583,20 @@ pub async fn restart(
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     row.check_active()?;
-    let docker = state.nodes.docker(row.node_id).await?;
+    let host = state.nodes.host(row.node_id).await?;
+    if row.egg.is_some() {
+        let _claim = state.runtime.claim(id, "starting")?;
+        let name = row.name.clone();
+        stop_on(&host, &row.container).await?;
+        launch(&state, &host, row).await.map_err(ApiError::Docker)?;
+        log.write("Restarted service", &name).await;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let docker = host.docker()?;
     if row.template == compose::TEMPLATE {
         {
             let _claim = state.runtime.claim(id, "stopping")?;
-            docker::stop(&docker, &row.container)
+            docker::stop(docker, &row.container)
                 .await
                 .map_err(ApiError::internal)?;
         }
@@ -2432,17 +2605,6 @@ pub async fn restart(
         return Ok(StatusCode::NO_CONTENT);
     }
     let _claim = state.runtime.claim(id, "starting")?;
-    if row.egg.is_some() {
-        let name = row.name.clone();
-        docker::stop(&docker, &row.container)
-            .await
-            .map_err(ApiError::internal)?;
-        launch(&state, &docker, row)
-            .await
-            .map_err(ApiError::Docker)?;
-        log.write("Restarted service", &name).await;
-        return Ok(StatusCode::NO_CONTENT);
-    }
     docker
         .restart_container(&row.container, None::<RestartContainerOptions>)
         .await
@@ -2458,16 +2620,21 @@ pub async fn remove(
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
-    let docker = state.nodes.docker(row.node_id).await?;
+    let host = state.nodes.host(row.node_id).await?;
     let _claim = state.runtime.claim(id, "removing")?;
     databases::remove_all(&state, id).await?;
     backups::remove_all(&state, id).await?;
-    docker::remove(&docker, &row.container)
-        .await
-        .map_err(ApiError::internal)?;
-    if let Some(image) = &row.built_image {
-        tidy_deploys(&state, &docker, id, 0).await;
-        docker::remove_image(&docker, image).await;
+    match &host {
+        Host::Docker(docker) => {
+            docker::remove(docker, &row.container)
+                .await
+                .map_err(ApiError::internal)?;
+            if let Some(image) = &row.built_image {
+                tidy_deploys(&state, docker, id, 0).await;
+                docker::remove_image(docker, image).await;
+            }
+        }
+        Host::Wings(wings) => wings.delete(&row.container).await?,
     }
     sqlx::query("DELETE FROM services WHERE id = $1")
         .bind(id)
@@ -2514,15 +2681,26 @@ pub async fn run_command(state: &AppState, id: i64, command: &str) -> Result<Str
     send_command(state, &row, command).await
 }
 
+const NOT_RUNNING: ApiError = ApiError::Conflict("It isn't running. Start it first.");
+
 async fn send_command(state: &AppState, row: &Row, command: &str) -> Result<String, ApiError> {
     let command = check_command(row, command)?;
-    let docker = state.nodes.docker(row.node_id).await?;
+    let docker = match state.nodes.host(row.node_id).await? {
+        Host::Docker(docker) => docker,
+        Host::Wings(wings) => {
+            if !wings.is_running(&row.container).await? {
+                return Err(NOT_RUNNING);
+            }
+            wings.command(&row.container, command.text).await?;
+            return Ok(String::new());
+        }
+    };
     let Some(script) = command.script else {
         let is_running = docker::is_running(&docker, &row.container)
             .await
             .map_err(ApiError::internal)?;
         if !is_running {
-            return Err(ApiError::Conflict("It isn't running. Start it first."));
+            return Err(NOT_RUNNING);
         }
         docker::type_in(&docker, &row.container, command.text)
             .await
@@ -2570,10 +2748,15 @@ pub async fn logs(
     Path(id): Path<i64>,
 ) -> Result<Json<Logs>, ApiError> {
     let row = find(&state, id).await?;
-    let docker = state.nodes.docker(row.node_id).await?;
-    let text = docker::logs(&docker, &row.container)
-        .await
-        .map_err(ApiError::internal)?;
+    let text = match state.nodes.host(row.node_id).await? {
+        Host::Docker(docker) => docker::logs(&docker, &row.container)
+            .await
+            .map_err(ApiError::internal)?,
+        Host::Wings(wings) => match wings.logs(&row.container).await {
+            Err(problem) if problem.is_missing() => String::new(),
+            logs => docker::plain(&logs?),
+        },
+    };
     Ok(Json(Logs { text }))
 }
 

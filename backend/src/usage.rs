@@ -6,6 +6,7 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
+use bollard::Docker;
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -14,7 +15,7 @@ use crate::{
     AppState, compose,
     docker::{self, Counters},
     error::ApiError,
-    services::{self, Running},
+    services::{self, Measured, Running},
 };
 
 /// The counters of each container the last time, because Docker only counts up.
@@ -46,22 +47,35 @@ pub async fn measure(state: &AppState, before: &mut Before) -> Result<(), ApiErr
     let measured: Vec<_> = stream::iter(running)
         .map(async |service| {
             // One that doesn't answer shouldn't hold up the rest.
+            let docker = match &service.source {
+                Measured::Docker(docker) => docker,
+                Measured::Wings(usage) => {
+                    let counters = Counters {
+                        cpu_nanos: 0,
+                        memory: usage.memory_bytes,
+                        received: usage.network.rx_bytes,
+                        sent: usage.network.tx_bytes,
+                    };
+                    let cpu = Some(usage.cpu_absolute);
+                    return Some((service, Instant::now(), counters, cpu, None));
+                }
+            };
             let counters = docker::counters_of(
-                &service.docker,
+                docker,
                 &service.container,
                 service.template == compose::TEMPLATE,
             );
             let counters = timeout(Duration::from_secs(10), counters).await.ok()??;
             let at = Instant::now();
-            let players = players(&service).await;
-            Some((service, at, counters, players))
+            let players = players(docker, &service).await;
+            Some((service, at, counters, None, players))
         })
         .buffer_unordered(8)
         .filter_map(async |one| one)
         .collect()
         .await;
 
-    for (service, at, counters, players) in measured {
+    for (service, at, counters, cpu, players) in measured {
         let last = before.insert(service.container, (at, counters));
         let Some((then, last)) = last else { continue };
         let seconds = at.duration_since(then).as_secs_f64();
@@ -70,13 +84,15 @@ pub async fn measure(state: &AppState, before: &mut Before) -> Result<(), ApiErr
             let change = now.checked_sub(last).unwrap_or(now);
             change as f64 / seconds.max(0.001)
         };
+        // Wings already knows this one.
+        let cpu = cpu.unwrap_or_else(|| rate(counters.cpu_nanos, last.cpu_nanos) / 1e9 * 100.0);
         // Postgres rejects it if the service was just removed, which is fine.
         sqlx::query(
             "INSERT INTO usage (service_id, cpu, memory, received, sent, players)
              SELECT id, $2, $3, $4, $5, $6 FROM services WHERE id = $1",
         )
         .bind(service.id)
-        .bind((rate(counters.cpu_nanos, last.cpu_nanos) / 1e9 * 100.0) as f32)
+        .bind(cpu as f32)
         .bind(counters.memory as i64)
         .bind(rate(counters.received, last.received) as i64)
         .bind(rate(counters.sent, last.sent) as i64)
@@ -88,7 +104,7 @@ pub async fn measure(state: &AppState, before: &mut Before) -> Result<(), ApiErr
 }
 
 /// Asks a game how many people play on it, in the same way as a player's server list.
-async fn players(service: &Running) -> Option<i32> {
+async fn players(docker: &Docker, service: &Running) -> Option<i32> {
     let status = match service.template.as_str() {
         "minecraft" | "velocity" | "bungeecord" | "waterfall" => "status --show-player-count",
         "minecraft-bedrock" => "status-bedrock",
@@ -98,7 +114,7 @@ async fn players(service: &Running) -> Option<i32> {
         "mc-monitor {status} --host 127.0.0.1 --port {}",
         service.port
     );
-    let answer = docker::run(&service.docker, &service.container, &script, Vec::new());
+    let answer = docker::run(docker, &service.container, &script, Vec::new());
     let answer = timeout(Duration::from_secs(10), answer).await.ok()?.ok()?;
     read_players(&answer)
 }

@@ -22,6 +22,7 @@ export function Console({
   parts = [],
   isGame,
   isRunning,
+  canOpenShell = true,
 }: {
   id: number
   name: string
@@ -29,6 +30,7 @@ export function Console({
   parts?: { name: string; state: string }[]
   isGame: boolean
   isRunning: boolean
+  canOpenShell?: boolean
 }) {
   const [view, setView] = useState<"output" | "shell">("output")
   /** Stays open while you look at the output, and only starts once you want it. */
@@ -78,24 +80,26 @@ export function Console({
           aria-label="Show"
           className="flex border-b border-bone/20 px-2"
         >
-          {VIEWS.map(({ id, label, icon }) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={view === id}
-              onClick={() => {
-                setView(id)
-                if (id === "shell") setHasShell(true)
-              }}
-              className={cn(
-                "flex h-11 items-center gap-2 border-y-3 border-transparent px-3 text-sm font-medium text-bone/70 outline-none hover:text-bone focus-visible:ring-3 focus-visible:ring-bone focus-visible:ring-inset",
-                view === id && "border-b-[#f0673b] text-bone"
-              )}
-            >
-              <Icon icon={icon} className="size-4.5" />
-              {label}
-            </button>
-          ))}
+          {VIEWS.filter(({ id }) => canOpenShell || id !== "shell").map(
+            ({ id, label, icon }) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={view === id}
+                onClick={() => {
+                  setView(id)
+                  if (id === "shell") setHasShell(true)
+                }}
+                className={cn(
+                  "flex h-11 items-center gap-2 border-y-3 border-transparent px-3 text-sm font-medium text-bone/70 outline-none hover:text-bone focus-visible:ring-3 focus-visible:ring-bone focus-visible:ring-inset",
+                  view === id && "border-b-[#f0673b] text-bone"
+                )}
+              >
+                <Icon icon={icon} className="size-4.5" />
+                {label}
+              </button>
+            )
+          )}
           {parts.length > 1 && (
             <select
               aria-label="Container"

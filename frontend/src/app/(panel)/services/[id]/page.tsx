@@ -54,6 +54,7 @@ async function ServiceConsole({ params }: ServiceProps) {
           parts={service.stack?.parts}
           isGame={service.kind === "game"}
           isRunning={status === "running"}
+          canOpenShell={!service.wings}
           id={id}
           name={name}
         />

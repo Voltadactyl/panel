@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::io::AsyncWriteExt;
 
 use super::{ConfigFile, HOME, nested, text};
@@ -264,6 +264,30 @@ impl ConfigFile {
             parser: super::text(&value["parser"]),
             changes,
         })
+    }
+
+    /// The same in the form that Wings takes. It fills in the placeholders that the panel doesn't
+    /// know.
+    pub fn for_wings(&self, env: &Env) -> Value {
+        let filled = |value: &Value| match value {
+            Value::String(text) => fill(text, env).into(),
+            other => other.clone(),
+        };
+        let mut replace = Vec::new();
+        for (place, value) in &self.changes {
+            match value {
+                Value::Object(pairs) => replace.extend(pairs.iter().map(|(old, new)| {
+                    json!({ "match": place, "if_value": old, "replace_with": filled(new) })
+                })),
+                value => replace.push(json!({ "match": place, "replace_with": filled(value) })),
+            }
+        }
+        let parser = if self.parser == "yml" {
+            "yaml"
+        } else {
+            &self.parser
+        };
+        json!({ "file": self.path, "parser": parser, "replace": replace })
     }
 
     pub fn is_supported(&self) -> bool {

@@ -31,7 +31,10 @@ use crate::{
     auth::{Token, random_hex, token_hash},
     docker,
     error::ApiError,
-    members, services,
+    members,
+    nodes::Host,
+    services,
+    wings::{Wings, next_event},
 };
 
 /// Lets the browser open one terminal without ever holding the session token.
@@ -126,10 +129,16 @@ async fn run(state: &AppState, mut socket: WebSocket) -> Result<(), String> {
     };
     let hello: Hello = serde_json::from_str(&hello).map_err(|error| error.to_string())?;
     let ticket = state.tickets.redeem(&hello.ticket).ok_or("bad ticket")?;
-    let (docker, mut container) = services::locate(state, ticket.service_id)
+    let (host, mut container) = services::locate(state, ticket.service_id)
         .await
         .map_err(|_| "the service can't be reached")?;
-    let docker = &docker;
+    let docker = match &host {
+        Host::Docker(docker) => docker,
+        Host::Wings(wings) => {
+            follow_wings(state, wings, &container, &ticket, socket).await;
+            return Ok(());
+        }
+    };
     if let Some(name) = hello.part {
         // Only looks at containers that belong to this service.
         let parts = docker::parts(docker, &container)
@@ -215,6 +224,75 @@ async fn follow(
         () = wait_for_close => {}
     }
     Ok(())
+}
+
+/// Like [`follow`], for a server on Wings. That also shows what Wings itself says.
+async fn follow_wings(
+    state: &AppState,
+    wings: &Wings,
+    server: &str,
+    ticket: &Ticket,
+    socket: WebSocket,
+) {
+    let (mut to_browser, mut from_browser) = socket.split();
+    let show = async {
+        let mut check = time::interval(Duration::from_secs(15));
+        let mut console = None;
+        let mut has_shown = false;
+        loop {
+            let message = tokio::select! {
+                event = next_event(&mut console), if console.is_some() => {
+                    let Some(event) = event else {
+                        console = None;
+                        continue;
+                    };
+                    let text = match event.name.as_str() {
+                        "console output" | "install output" | "daemon message" | "daemon error" => {
+                            event.args.iter().map(|line| format!("{}\r\n", line.trim_end())).collect()
+                        }
+                        _ => String::new(),
+                    };
+                    if text.is_empty() {
+                        continue;
+                    }
+                    Message::Binary(text.into_bytes().into())
+                }
+                () = time::sleep(Duration::from_secs(1)), if console.is_none() => {
+                    // Fails until it's installed, for example.
+                    let Ok(mut opened) = wings.console(server).await else { continue };
+                    // The last lines from before, but only the first time.
+                    if has_shown || opened.say("send logs", &[]).await.is_ok() {
+                        has_shown = true;
+                        console = Some(opened);
+                    }
+                    continue;
+                }
+                // Also keeps proxies from closing a quiet connection.
+                _ = check.tick() => {
+                    if !ticket.is_valid(state).await {
+                        say(&mut to_browser, "You no longer have access.").await;
+                        break;
+                    }
+                    Message::Ping(Default::default())
+                }
+            };
+            if to_browser.send(message).await.is_err() {
+                break;
+            }
+        }
+        let _ = to_browser.close().await;
+    };
+    let wait_for_close = async {
+        while let Some(Ok(message)) = from_browser.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = show => {}
+        () = wait_for_close => {}
+    }
 }
 
 async fn attach(

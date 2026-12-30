@@ -27,6 +27,7 @@ mod players;
 mod properties;
 mod recipes;
 mod registries;
+mod remote;
 mod schedules;
 mod secrets;
 mod server;
@@ -38,6 +39,7 @@ mod tunnel;
 mod two_factor;
 mod usage;
 mod users;
+mod wings;
 
 use std::{
     collections::HashMap,
@@ -112,7 +114,6 @@ impl AppState {
         secrets::unlock(&db)
             .await
             .map_err(|error| -> Box<dyn Error> { error })?;
-        let nodes = nodes::Nodes::load(&db).await?;
         let mut system = System::new()?;
         system.refresh_cpu_usage();
         // The rest of the panel already uses ring, and the newer one needs more to build it.
@@ -120,6 +121,7 @@ impl AppState {
         let crypto = rustls::crypto::ring::default_provider();
         // Fails if there already is one, which is just as good.
         let _ = crypto.install_default();
+        let nodes = nodes::Nodes::load(&db).await?;
         let http = http().build()?;
         Ok(Self {
             db,
@@ -229,7 +231,8 @@ pub fn router(state: AppState) -> Router {
         // Checks its own single-use ticket, because browsers can't send a login token here.
         .route("/api/terminal", get(terminal::open))
         // Checks the API key itself, because read-only keys can also use it.
-        .route("/api/mcp", post(mcp::answer));
+        .route("/api/mcp", post(mcp::answer))
+        .merge(for_wings());
 
     // What an admin has to do in person, because an API key isn't enough.
     let in_person = Router::new()
@@ -267,6 +270,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/buckets", get(buckets::list).post(buckets::create))
         .route("/api/buckets/{id}", delete(buckets::remove))
         .route("/api/nodes/{id}/bucket", put(buckets::choose))
+        // The config has the node's token.
+        .route("/api/nodes/{id}/wings", get(nodes::show_wings))
         .route(
             "/api/services/{id}/members",
             get(members::list).put(members::set),
@@ -280,6 +285,7 @@ pub fn router(state: AppState) -> Router {
         .merge(in_person)
         .route("/api/nodes", post(nodes::create))
         .route("/api/nodes/key", get(nodes::key))
+        .route("/api/nodes/wings", post(nodes::create_wings))
         .route("/api/nodes/{id}", delete(nodes::remove))
         .route("/api/nodes/{id}/allocations", post(allocations::create))
         .route(
@@ -366,6 +372,29 @@ fn allowed(state: &AppState, need: &'static str, routes: Router<AppState>) -> Ro
         (state.clone(), need),
         members::require,
     ))
+}
+
+/// What Wings asks. Each of these checks the token of its node.
+fn for_wings() -> Router<AppState> {
+    Router::new()
+        .route("/api/remote/servers", get(remote::servers))
+        .route("/api/remote/servers/reset", post(remote::reset))
+        .route("/api/remote/servers/{server}", get(remote::server))
+        .route(
+            "/api/remote/servers/{server}/install",
+            get(remote::script).post(remote::installed),
+        )
+        .route("/api/remote/backups/{backup}", post(remote::backed_up))
+        .route(
+            "/api/remote/backups/{backup}/restore",
+            post(remote::restored),
+        )
+        .route(
+            "/api/remote/backups/{backup}/deletion",
+            post(remote::ignore),
+        )
+        .route("/api/remote/activity", post(remote::ignore))
+        .route("/api/remote/sftp/auth", post(remote::sftp))
 }
 
 fn seeing() -> Router<AppState> {

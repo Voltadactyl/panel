@@ -39,9 +39,11 @@ async function ManageService({ params }: ServiceProps) {
   const { id, name, status } = service
   const isGame = service.kind === "game"
   const isBehindProxy = service.settings.ONLINE_MODE === "FALSE"
-  const otherNodes = nodes.ok
-    ? nodes.data.filter(({ id }) => id !== service.node_id)
-    : []
+  // Services can't move to or from Wings yet.
+  const otherNodes =
+    nodes.ok && !service.wings
+      ? nodes.data.filter(({ id, wings }) => id !== service.node_id && !wings)
+      : []
   // What else is gone if its data is deleted.
   const lost = service.used_by.length
     ? `, including the databases of ${service.used_by.join(", ")}`

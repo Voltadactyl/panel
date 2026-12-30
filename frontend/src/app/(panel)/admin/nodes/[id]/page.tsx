@@ -6,6 +6,7 @@ import { Suspense } from "react"
 import { addAllocations, chooseBucket, removeAllocation } from "@/app/actions"
 import { ActionButton } from "@/components/action-button"
 import { ActionForm, Field, SelectField } from "@/components/action-form"
+import { AutoRefresh } from "@/components/auto-refresh"
 import { LoadError } from "@/components/load-error"
 import { StatusDot } from "@/components/service-status"
 import {
@@ -16,7 +17,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { Allocation, Bucket, Node } from "@/lib/api"
+import { WingsInstall } from "@/components/wings-install"
+import type { Allocation, Bucket, Node, WingsSetup } from "@/lib/api"
 import { authedApi } from "@/lib/session"
 
 export const metadata: Metadata = { title: "Node" }
@@ -52,6 +54,10 @@ async function Content({ params }: Props) {
   if (!allocations.ok) return <LoadError message={allocations.error} />
   const node = nodes.data.find((node) => node.id === id)
   if (!node) notFound()
+  const wings = node.wings
+    ? await authedApi<WingsSetup>(`/nodes/${id}/wings`)
+    : undefined
+  const setup = wings?.ok ? wings : undefined
   const ports = allocations.data.filter(({ node_id }) => node_id === id)
 
   return (
@@ -68,34 +74,24 @@ async function Content({ params }: Props) {
         )}
       </p>
 
-      <h2 className="text-xl font-bold">Backups</h2>
-      <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
-        Where new backups of this node&apos;s services go. Add S3 buckets under{" "}
-        <Link href="/admin/storage" className="underline underline-offset-4">
-          Storage
-        </Link>
-        .
-      </p>
-      <ActionForm
-        action={chooseBucket.bind(null, id)}
-        submitLabel="Save"
-        savedMessage="Saved"
-        className="mb-12 max-w-md"
-      >
-        <SelectField
-          label="Keep them"
-          name="bucket_id"
-          defaultValue={String(node.bucket_id ?? "")}
-        >
-          <option value="">On the node itself</option>
-          {buckets.ok &&
-            buckets.data.map(({ id, bucket, endpoint }) => (
-              <option key={id} value={id}>
-                In {bucket} ({new URL(endpoint).hostname})
-              </option>
-            ))}
-        </SelectField>
-      </ActionForm>
+      {setup ? (
+        <section className="mb-12">
+          <h2 className="text-xl font-bold">Install Wings</h2>
+          <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+            Run these on the server, as root. Both kinds work the same here.
+            Backups stay on the node.
+          </p>
+          {node.error && (
+            <p className="mb-6 max-w-xl text-sm text-destructive">
+              {node.error}
+            </p>
+          )}
+          <WingsInstall setup={setup.data} />
+          {!node.online && <AutoRefresh seconds={5} />}
+        </section>
+      ) : (
+        <Backups node={node} buckets={buckets.ok ? buckets.data : []} />
+      )}
 
       <h2 className="text-xl font-bold">Allocations</h2>
       <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
@@ -162,6 +158,42 @@ async function Content({ params }: Props) {
           </TableBody>
         </Table>
       )}
+    </>
+  )
+}
+
+function Backups({ node, buckets }: { node: Node; buckets: Bucket[] }) {
+  // Wings keeps them on the node.
+  if (node.wings) return null
+  return (
+    <>
+      <h2 className="text-xl font-bold">Backups</h2>
+      <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+        Where new backups of this node&apos;s services go. Add S3 buckets under{" "}
+        <Link href="/admin/storage" className="underline underline-offset-4">
+          Storage
+        </Link>
+        .
+      </p>
+      <ActionForm
+        action={chooseBucket.bind(null, node.id)}
+        submitLabel="Save"
+        savedMessage="Saved"
+        className="mb-12 max-w-md"
+      >
+        <SelectField
+          label="Keep them"
+          name="bucket_id"
+          defaultValue={String(node.bucket_id ?? "")}
+        >
+          <option value="">On the node itself</option>
+          {buckets.map(({ id, bucket, endpoint }) => (
+            <option key={id} value={id}>
+              In {bucket} ({new URL(endpoint).hostname})
+            </option>
+          ))}
+        </SelectField>
+      </ActionForm>
     </>
   )
 }

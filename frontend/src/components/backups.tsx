@@ -15,12 +15,15 @@ export function Backups({
   backups,
   isBusy,
   keepsPlayers,
+  keepsRunning,
 }: {
   id: number
   backups: Backup[]
   isBusy: boolean
   /** Whether it can go on while it's backed up. */
   keepsPlayers: boolean
+  /** Wings copies the files while the game runs. */
+  keepsRunning: boolean
 }) {
   return (
     <section>
@@ -31,7 +34,9 @@ export function Backups({
             Copies of all of this service&apos;s data.{" "}
             {keepsPlayers
               ? "Players can keep playing while one is made."
-              : "The service freezes while one is made."}{" "}
+              : keepsRunning
+                ? "It keeps running while one is made."
+                : "The service freezes while one is made."}{" "}
             Add a schedule to make them automatically.
           </p>
         </div>

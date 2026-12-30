@@ -661,6 +661,20 @@ export async function addNode(form: FormData): Promise<FormState> {
   redirect("/admin/nodes")
 }
 
+export async function addWings(form: FormData): Promise<FormState> {
+  const values = read(form)
+  const sftp_port = readPort(values.sftp_port)
+  if (!sftp_port) return failed(BAD_PORT, values)
+  const behind_proxy = values.behind_proxy === "on"
+  const body = { ...values, sftp_port, behind_proxy }
+  const result = await authedApi<{ id: number }>("/nodes/wings", {
+    method: "POST",
+    body,
+  })
+  if (!result.ok) return failed(result.error, values)
+  redirect(`/admin/nodes/${result.data.id}`)
+}
+
 export async function removeNode(id: number): Promise<FormState> {
   return finish(await authedApi(`/nodes/${Number(id)}`, { method: "DELETE" }))
 }

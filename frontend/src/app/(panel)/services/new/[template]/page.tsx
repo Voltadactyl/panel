@@ -46,6 +46,10 @@ async function Content({ params }: Props) {
   const isEgg = id.startsWith("egg-")
   if (!template && !isGitHub && !isCompose && id !== "custom") notFound()
 
+  // Once there's a node with Wings, games from eggs run there, and nothing else does.
+  const useWings = isEgg && nodes.data.some(({ wings }) => wings)
+  const possible = nodes.data.filter(({ wings }) => wings === useWings)
+
   return (
     <div className="max-w-md">
       <Link
@@ -101,7 +105,7 @@ async function Content({ params }: Props) {
           withDomain={!template || template.kind === "app"}
           isGame={template?.kind === "game"}
           extraPorts={isEgg ? [] : undefined}
-          nodes={nodes.data}
+          nodes={possible}
           allocations={allocations.data}
         />
         {template?.settings && <GameFields settings={template.settings} />}

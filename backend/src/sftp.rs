@@ -129,12 +129,13 @@ async fn host_key(state: &AppState) -> Result<PrivateKey, Box<dyn Error + Send +
     Ok(decode_secret_key(&saved.ok_or("no SFTP key")?, None)?)
 }
 
+/// Someone who may use the files of a service.
 #[derive(Clone)]
-struct Login {
-    user: i64,
-    username: String,
+pub struct Login {
+    pub user: i64,
+    pub username: String,
     /// Changes with the password, which ends the connection.
-    password_hash: String,
+    pub password_hash: String,
     service: i64,
 }
 
@@ -192,40 +193,48 @@ impl Visitor {
         self.is_in.store(true, Ordering::Relaxed);
         Auth::Accept
     }
+}
 
-    async fn check(&self, user: &str, password: &str) -> Option<Login> {
-        if password.len() > MAX_PASSWORD_BYTES {
-            return None;
-        }
-        let (username, service) = user.rsplit_once('.').unwrap_or((user, ""));
-        let found: Option<(i64, String, String)> =
-            sqlx::query_as("SELECT id, username, password_hash FROM users WHERE username = $1")
-                .bind(username.to_lowercase())
-                .fetch_optional(&self.state.db)
-                .await
-                .ok()?;
-        let hash = found.as_ref().map(|(_, _, hash)| hash.clone());
-        // Also takes its time for accounts that don't exist.
-        let password = password.to_owned();
-        if !self.state.passwords.verify(password, hash).await.ok()? {
-            return None;
-        }
-        let (user, username, password_hash) = found?;
-        let login = Login {
-            user,
-            username,
-            password_hash,
-            service: service.parse().ok()?,
-        };
-        login.is_valid(&self.state).await.then_some(login)
+/// Checks a username with the service behind it, such as `ben.12`, and the account's password.
+/// There may be no such service, and then this takes just as long.
+pub async fn check(
+    state: &AppState,
+    user: &str,
+    service: Option<i64>,
+    password: &str,
+) -> Option<Login> {
+    if password.len() > MAX_PASSWORD_BYTES {
+        return None;
     }
+    let (username, _) = user.rsplit_once('.').unwrap_or((user, ""));
+    let found: Option<(i64, String, String)> =
+        sqlx::query_as("SELECT id, username, password_hash FROM users WHERE username = $1")
+            .bind(username.to_lowercase())
+            .fetch_optional(&state.db)
+            .await
+            .ok()?;
+    let hash = found.as_ref().map(|(_, _, hash)| hash.clone());
+    // Also takes its time for accounts that don't exist.
+    let password = password.to_owned();
+    if !state.passwords.verify(password, hash).await.ok()? {
+        return None;
+    }
+    let (user, username, password_hash) = found?;
+    let login = Login {
+        user,
+        username,
+        password_hash,
+        service: service?,
+    };
+    login.is_valid(state).await.then_some(login)
 }
 
 impl Handler for Visitor {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        let Some(login) = self.check(user, password).await else {
+        let service = user.rsplit_once('.').and_then(|(_, id)| id.parse().ok());
+        let Some(login) = check(&self.state, user, service, password).await else {
             return Ok(Auth::reject());
         };
         match two_factor::is_on(&self.state.db, login.user).await {
@@ -310,7 +319,11 @@ async fn connect(state: &AppState, login: &Login, channel: Channel<Msg>) -> Resu
     let place = services::files(state, login.service)
         .await
         .map_err(|error| error.to_string())?;
-    let (mut files, _) = docker::open_files(&place.docker, &place.container).await?;
+    let docker = place
+        .host
+        .docker()
+        .map_err(|_| "Wings has its own SFTP server for this service.")?;
+    let (mut files, _) = docker::open_files(docker, &place.container).await?;
     Log::of(state, &login.username)
         .on(login.service)
         .write("Opened SFTP for", &place.name)

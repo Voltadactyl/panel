@@ -16,6 +16,11 @@ const nextConfig: NextConfig = {
       source: "/api/mcp",
       destination: `${process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"}/api/mcp`,
     },
+    // Lets Wings on the nodes ask the panel things. The backend checks the token of the node.
+    {
+      source: "/api/remote/:path*",
+      destination: `${process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"}/api/remote/:path*`,
+    },
     // Lets other programs use the backend, but only with an API key.
     {
       source: "/api/:path*",

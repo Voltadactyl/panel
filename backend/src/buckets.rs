@@ -198,6 +198,11 @@ pub async fn choose(
     Path(node): Path<i64>,
     Json(choice): Json<Choice>,
 ) -> Result<StatusCode, ApiError> {
+    if nodes::has_wings(&state.db, node).await? {
+        return Err(ApiError::Conflict(
+            "Wings keeps backups on the node itself for now.",
+        ));
+    }
     let saved = sqlx::query("UPDATE nodes SET bucket_id = $2 WHERE id = $1")
         .bind(node)
         .bind(choice.bucket_id)

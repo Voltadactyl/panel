@@ -30,6 +30,7 @@ async function ServiceBackups({ params }: ServiceProps) {
       id={service.id}
       backups={backups.data}
       isBusy={["backing_up", "restoring"].includes(service.status)}
+      keepsRunning={!!service.wings}
       keepsPlayers={service.template === "minecraft"}
     />
   )

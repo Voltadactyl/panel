@@ -22,7 +22,7 @@ use tokio_tungstenite::connect_async;
 use tower::ServiceExt;
 use voltadactyl::{
     AppState, Before, Sites, measure_usage, recover_backups, router, serve_sftp_on, watch_disks,
-    watch_dns, watch_schedules, watch_usage,
+    watch_dns, watch_nodes, watch_schedules, watch_usage,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -1198,6 +1198,50 @@ async fn files_can_be_managed(db: PgPool) {
     remove(&admin, &uri).await;
 }
 
+/// A folder to use [`sftp`] in, with a program that enters the password.
+fn sftp_folder(port: u16) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("voltadactyl-sftp-{port}"));
+    std::fs::create_dir(&folder).unwrap();
+    let ask = folder.join("ask");
+    std::fs::write(&ask, "#!/bin/sh\necho \"$PASSWORD\"\n").unwrap();
+    std::fs::set_permissions(&ask, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    folder
+}
+
+/// Runs the program that people use, with a batch of commands. Returns what it said, and its
+/// errors.
+async fn sftp(
+    folder: &std::path::Path,
+    port: u16,
+    user: &str,
+    password: &str,
+    batch: &str,
+) -> (String, String) {
+    let file = folder.join("batch");
+    std::fs::write(&file, batch).unwrap();
+    // Asking for a password doesn't work with -b, so the batch comes in like typed commands.
+    let done = tokio::process::Command::new("sftp")
+        .args(["-F", "/dev/null", "-P", &port.to_string()])
+        .args(["-o", "StrictHostKeyChecking=no"])
+        .args(["-o", "UserKnownHostsFile=/dev/null"])
+        .args(["-o", "NumberOfPasswordPrompts=1"])
+        .arg(format!("{user}@127.0.0.1"))
+        .current_dir(folder)
+        .env("SSH_ASKPASS", folder.join("ask"))
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("PASSWORD", password)
+        .stdin(std::fs::File::open(&file).unwrap())
+        .output();
+    let done = timeout(Duration::from_secs(40), done)
+        .await
+        .unwrap()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&done.stdout).into_owned(),
+        String::from_utf8_lossy(&done.stderr).into_owned(),
+    )
+}
+
 #[sqlx::test]
 async fn files_are_served_over_sftp(db: PgPool) {
     let state = AppState::new(db.clone()).await.unwrap();
@@ -1212,35 +1256,11 @@ async fn files_are_served_over_sftp(db: PgPool) {
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(serve_sftp_on(state, listener));
 
-    let folder = std::env::temp_dir().join(format!("voltadactyl-sftp-{port}"));
-    std::fs::create_dir(&folder).unwrap();
+    let folder = sftp_folder(port);
     let ask = folder.join("ask");
-    std::fs::write(&ask, "#!/bin/sh\necho \"$PASSWORD\"\n").unwrap();
-    std::fs::set_permissions(&ask, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     std::fs::write(folder.join("large"), vec![7u8; 3_000_000]).unwrap();
-    // The program that people use, with a batch of commands.
     let run = async |user: &str, password: &str, batch: &str| {
-        let file = folder.join("batch");
-        std::fs::write(&file, batch).unwrap();
-        // Asking for a password doesn't work with -b, so the batch comes in like typed commands.
-        let done = tokio::process::Command::new("sftp")
-            .args(["-F", "/dev/null", "-P", &port.to_string()])
-            .args(["-o", "StrictHostKeyChecking=no"])
-            .args(["-o", "UserKnownHostsFile=/dev/null"])
-            .args(["-o", "NumberOfPasswordPrompts=1"])
-            .arg(format!("{user}@127.0.0.1"))
-            .current_dir(&folder)
-            .env("SSH_ASKPASS", &ask)
-            .env("SSH_ASKPASS_REQUIRE", "force")
-            .env("PASSWORD", password)
-            .stdin(std::fs::File::open(&file).unwrap())
-            .output();
-        let done = timeout(Duration::from_secs(40), done)
-            .await
-            .unwrap()
-            .unwrap();
-        let text = String::from_utf8_lossy(&done.stdout).into_owned();
-        (text, String::from_utf8_lossy(&done.stderr).into_owned())
+        sftp(&folder, port, user, password, batch).await
     };
     let user = format!("admin.{id}");
     let (out, err) = run(&user, PASSWORD, "pwd\nput large\nls -l\nget large back\n").await;
@@ -3219,6 +3239,15 @@ echo '{"port": 1, "keep": true}' > /mnt/server/config.json
 exit 3
 "#;
 
+fn build_game_images() {
+    // Runs its command like the images for eggs do.
+    shell(
+        "printf '%s\\n' 'FROM valkey/valkey:9-alpine' 'WORKDIR /home/container' \
+         'ENTRYPOINT [\"sh\", \"-c\", \"eval \\\"$(echo \\\"$STARTUP\\\" | sed -e s/{{/\\\\${/g -e s/}}/}/g)\\\"\"]' \
+         | docker build -q -t voltadactyl-test-egg:1 -t voltadactyl-test-egg:2 -",
+    );
+}
+
 fn game_egg() -> Value {
     json!({
         "name": "Small game",
@@ -3250,12 +3279,7 @@ fn game_egg() -> Value {
 
 #[sqlx::test]
 async fn games_from_eggs_can_be_run(db: PgPool) {
-    // Runs its command like the images for eggs do.
-    shell(
-        "printf '%s\\n' 'FROM valkey/valkey:9-alpine' 'WORKDIR /home/container' \
-         'ENTRYPOINT [\"sh\", \"-c\", \"eval \\\"$(echo \\\"$STARTUP\\\" | sed -e s/{{/\\\\${/g -e s/}}/}/g)\\\"\"]' \
-         | docker build -q -t voltadactyl-test-egg:1 -t voltadactyl-test-egg:2 -",
-    );
+    build_game_images();
     let admin = Client::admin(db.clone()).await;
     let ports = json!({ "ports": "24571-24574" });
     let node: i64 = sqlx::query_scalar("SELECT id FROM nodes")
@@ -3414,6 +3438,8 @@ async fn settled(client: &Client, uri: &str) -> Value {
         let status = service["status"].as_str().unwrap();
         if ![
             "building",
+            "installing",
+            "reinstalling",
             "starting",
             "stopping",
             "restoring",
@@ -3680,4 +3706,382 @@ async fn compose_files_run_as_one_service(db: PgPool) {
             format!("docker {kind} -q --filter label=com.docker.compose.project={container}");
         assert_eq!(shell(&filter), "", "{kind}");
     }
+}
+
+/// Runs one of the two kinds of Wings on this server, which needs Docker and root.
+struct RunningWings {
+    container: String,
+    folder: String,
+}
+
+impl RunningWings {
+    fn start(image: &str, config_folder: &str, config: &str) -> Self {
+        let container = format!("voltadactyl-test-{config_folder}-{}", std::process::id());
+        let folder = format!("/tmp/{container}");
+        // Has the same path inside and outside, because Wings gives these to Docker.
+        let config = config.replace(
+            "system:\n",
+            &format!(
+                "system:\n  root_directory: {folder}\n  log_directory: {folder}/logs\n  \
+                 data: {folder}/volumes\n  archive_directory: {folder}/archives\n  \
+                 backup_directory: {folder}/backups\n  tmp_directory: {folder}/tmp\n  \
+                 passwd:\n    directory: {folder}/etc\n  \
+                 machine_id:\n    directory: {folder}/machine-id\n"
+            ),
+        );
+        // Its own network wants IPv6, which isn't everywhere.
+        let config = config.replace(
+            "  network:\n",
+            &format!("  network:\n    name: {container}\n    network_mode: {container}\n"),
+        );
+        shell(&format!("docker network create {container}"));
+        // The images don't have this folder yet.
+        let files = std::env::temp_dir().join(format!("{container}-config"));
+        std::fs::create_dir_all(files.join(config_folder)).unwrap();
+        std::fs::write(files.join(config_folder).join("config.yml"), config).unwrap();
+        shell(&format!(
+            "docker create --name {container} --network host --pid host --cgroupns host \
+             -v /var/run/docker.sock:/var/run/docker.sock \
+             -v /var/lib/docker/containers:/var/lib/docker/containers \
+             -v {folder}:{folder} -e TZ=UTC -e WINGS_UID=988 -e WINGS_GID=988 \
+             -e WINGS_USERNAME=wings {image} && docker cp {} {container}:/etc/ && \
+             docker start {container}",
+            files.join(config_folder).display()
+        ));
+        std::fs::remove_dir_all(files).unwrap();
+        Self { container, folder }
+    }
+
+    fn is_running(&self) -> bool {
+        let running = "docker inspect -f '{{.State.Running}}'";
+        shell(&format!("{running} {}", self.container)) == "true"
+    }
+
+    fn restart(&self) {
+        shell(&format!("docker restart -t 5 {}", self.container));
+    }
+}
+
+impl Drop for RunningWings {
+    fn drop(&mut self) {
+        let Self { container, folder } = self;
+        if std::thread::panicking() {
+            println!(
+                "{}",
+                shell(&format!("docker logs --tail 60 {container} 2>&1"))
+            );
+        }
+        // Its files belong to other users.
+        shell(&format!(
+            "docker rm -f {container} >/dev/null; docker ps -aq --filter network={container} | \
+             xargs -r docker rm -f >/dev/null; docker network rm -f {container}; docker run --rm -v /tmp:/host valkey/valkey:9-alpine \
+             rm -rf /host/{}",
+            folder.trim_start_matches("/tmp/")
+        ));
+    }
+}
+
+#[sqlx::test]
+async fn games_run_on_wings(db: PgPool) {
+    let image = "ghcr.io/pterodactyl/wings:latest";
+    games_run_on(db, image, "pterodactyl", "Wings 1.", 24580).await;
+}
+
+#[sqlx::test]
+async fn games_run_on_calagopus_wings(db: PgPool) {
+    let image = "ghcr.io/calagopus/wings:latest";
+    games_run_on(db, image, "calagopus-wings", "Calagopus Wings ", 24590).await;
+}
+
+/// Uses the first ports from this one on.
+async fn games_run_on(db: PgPool, image: &str, config_folder: &str, name: &str, port: u16) {
+    build_game_images();
+    let state = AppState::new(db.clone()).await.unwrap();
+    let admin = Client::with(&state).set_up().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(axum::serve(listener, admin.api.clone()).into_future());
+    tokio::spawn(watch_nodes(state.clone()));
+    let import = json!({ "egg": game_egg().to_string() });
+    let (_, egg) = admin.post("/api/eggs", import).await;
+    let egg = format!("egg-{}", egg["id"]);
+    admin.post("/api/users", account("member")).await;
+
+    let new = json!({
+        "name": "games", "url": format!("http://127.0.0.1:{port}"), "sftp_port": port + 1,
+        "panel_url": format!("http://{address}/"),
+    });
+    let (status, node) = admin.post("/api/nodes/wings", new).await;
+    assert_eq!(status, StatusCode::CREATED, "{node}");
+    let node = node["id"].as_i64().unwrap();
+    let (_, setup) = admin.get(&format!("/api/nodes/{node}/wings")).await;
+    let config = setup["config"].as_str().unwrap();
+    let wings = RunningWings::start(image, config_folder, config);
+    let online = async || {
+        let mut last = Value::Null;
+        for _ in 0..300 {
+            last = admin.get("/api/nodes").await.1[1].clone();
+            if last["online"] == true {
+                return last;
+            }
+            assert!(wings.is_running(), "it stopped: {last}");
+            sleep(Duration::from_millis(200)).await;
+        }
+        panic!("it never came online: {last}");
+    };
+    let found = online().await;
+    let version = found["wings_version"].as_str().unwrap();
+    assert!(version.starts_with(name), "{found}");
+    assert!(
+        found["memory"].is_number() && found["cpus"].is_number(),
+        "{found}"
+    );
+    games_work(&db, &state, &admin, &address, &egg, (node, port), || {
+        wings.restart();
+    })
+    .await;
+    let node = format!("/api/nodes/{node}");
+    assert_eq!(admin.delete(&node).await, StatusCode::NO_CONTENT);
+}
+
+async fn games_work(
+    db: &PgPool,
+    state: &AppState,
+    admin: &Client,
+    address: &str,
+    egg: &str,
+    (node, first): (i64, u16),
+    restart: impl Fn(),
+) {
+    let [sftp_port, port, extra, other, taken] = [1, 2, 3, 4, 5].map(|number| first + number);
+    admin
+        .post(
+            &format!("/api/nodes/{node}/allocations"),
+            json!({ "ports": format!("{port}-{taken}") }),
+        )
+        .await;
+    let app = json!({ "name": "other", "template": "valkey", "node_id": node });
+    let (status, _) = admin.post("/api/services", app).await;
+    assert_eq!(status, StatusCode::CONFLICT, "Wings only runs games");
+    let new = json!({
+        "name": "small", "template": egg, "public_port": port, "extra_ports": extra.to_string(),
+        "memory_mb": 128, "disk_mb": 500, "accept_eula": true, "settings": { "NAME": "It's me" },
+    });
+    let (status, created) = admin.post("/api/services", new).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_i64().unwrap();
+    let uri = format!("/api/services/{id}");
+    let settled = async || {
+        let details = settled(admin, &uri).await;
+        assert_eq!(details["error"], Value::Null, "{details}");
+        details
+    };
+    let details = settled().await;
+    assert_eq!(details["status"], "running", "{details}");
+    assert_eq!(details["node_id"], node);
+    let log = details["install_log"].as_str().unwrap_or_default();
+    assert!(log.contains("Installing It's me"), "{details}");
+
+    let logs = format!("{uri}/logs");
+    let says = async |text: &str| {
+        for _ in 0..100 {
+            let (_, logs) = admin.get(&logs).await;
+            if logs["text"]
+                .as_str()
+                .is_some_and(|logs| logs.contains(text))
+            {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("it never said {text}: {:?}", admin.get(&logs).await);
+    };
+    says(&format!("Port {port} for It's me")).await;
+    let ticket = admin.post(&format!("{uri}/terminal"), json!({})).await.1["ticket"].clone();
+    let command = async {
+        sleep(Duration::from_secs(3)).await;
+        let command = json!({ "command": "hello there" });
+        let (status, _) = admin.post(&format!("{uri}/command"), command).await;
+        assert_eq!(status, StatusCode::OK);
+    };
+    let ((), output) = tokio::join!(command, terminal(address, &ticket, "", "Got hello there"));
+    assert!(
+        output.contains(&format!("Port {port}")) && output.contains("Got hello there"),
+        "{output}"
+    );
+
+    // Files, which come over SFTP.
+    let files = format!("{uri}/files");
+    let text = format!("{files}/text");
+    let read = async |file: &str| {
+        let (_, text) = admin
+            .get(&format!("{text}?path=/home/container/{file}"))
+            .await;
+        text["text"].as_str().map(str::to_owned)
+    };
+    let config: Value = serde_json::from_str(&read("config.json").await.unwrap()).unwrap();
+    assert_eq!(config["keep"], true);
+    assert_eq!(
+        config["port"].to_string().trim_matches('"'),
+        port.to_string()
+    );
+    assert_eq!(read("eula.txt").await.unwrap().trim(), "eula=true");
+    let properties = read("server.properties").await.unwrap();
+    assert!(
+        properties.contains(&format!("server-port={port}")) && properties.contains("max-players=8"),
+        "{properties}"
+    );
+    let ok = |(status, body): (StatusCode, Value)| assert!(status.is_success(), "{status} {body}");
+    let folder = json!({ "path": "/home/container/My plugins" });
+    ok(admin.post(&format!("{files}/folder"), folder).await);
+    for contents in ["one\n", "two\n"] {
+        let new = json!({ "path": "/home/container/My plugins/a.yml", "text": contents });
+        ok(admin.put(&text, new).await);
+        assert_eq!(read("My%20plugins/a.yml").await.as_deref(), Some(contents));
+    }
+    let list = async |path: &str| {
+        let (_, list) = admin
+            .get(&format!("{files}?path=/home/container{path}"))
+            .await;
+        let entries = list["entries"].as_array().unwrap().iter();
+        entries
+            .map(|entry| entry["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list("/My%20plugins").await, ["a.yml"]);
+    let task = async || {
+        for _ in 0..100 {
+            let (_, task) = admin.get(&format!("{files}/task")).await;
+            if task["is_done"] == true {
+                assert_eq!(task["error"], Value::Null, "{task}");
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("it never got done");
+    };
+    let zip = json!({ "folder": "/home/container/My plugins", "names": ["a.yml"], "name": "all" });
+    ok(admin.post(&format!("{files}/zip"), zip).await);
+    task().await;
+    assert_eq!(list("/My%20plugins").await, ["a.yml", "all.tar.gz"]);
+    let unzip = json!({
+        "path": "/home/container/My plugins/all.tar.gz", "to": "/home/container/deep"
+    });
+    ok(admin.post(&format!("{files}/unzip"), unzip).await);
+    task().await;
+    assert_eq!(read("deep/a.yml").await.as_deref(), Some("two\n"));
+    let deep = format!("{files}?path=/home/container/deep");
+    assert_eq!(admin.delete(&deep).await, StatusCode::NO_CONTENT);
+
+    // People use the SFTP server of Wings.
+    let (_, details) = admin.get(&uri).await;
+    let short = details["wings"]["name"].as_str().unwrap();
+    assert_eq!(details["wings"]["sftp_port"], sftp_port);
+    let folder = sftp_folder(sftp_port);
+    let user = format!("admin.{short}");
+    let (out, err) = sftp(&folder, sftp_port, &user, PASSWORD, "ls\n").await;
+    assert!(out.contains("config.json"), "{out}\n{err}");
+    // Calagopus Wings refuses everyone from an address with three failed logins.
+    let member = format!("member.{short}");
+    for user in [member.as_str(), "admin.00000000"] {
+        let (out, _) = sftp(&folder, sftp_port, user, PASSWORD, "ls\n").await;
+        assert!(!out.contains("config.json"), "{user}: {out}");
+    }
+    // People who lose access are shut out, which the panel only forgets once that worked.
+    let members = format!("{uri}/members");
+    let new = json!({ "username": "member", "permissions": ["files"] });
+    ok(admin.put(&members, new).await);
+    let (out, err) = sftp(&folder, sftp_port, &member, PASSWORD, "ls\n").await;
+    assert!(out.contains("config.json"), "{out}\n{err}");
+    std::fs::remove_dir_all(folder).unwrap();
+    let logins = async || -> i64 {
+        let count = sqlx::query_scalar("SELECT count(*) FROM wings_logins");
+        count.fetch_one(db).await.unwrap()
+    };
+    assert_eq!(logins().await, 2);
+    let member = admin.get(&members).await.1[0]["user_id"].clone();
+    let member = format!("{members}/{member}");
+    assert_eq!(admin.delete(&member).await, StatusCode::NO_CONTENT);
+    for _ in 0..150 {
+        if logins().await == 1 {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(logins().await, 1);
+
+    let mut before = Before::default();
+    measure_usage(state, &mut before).await;
+    sleep(Duration::from_secs(1)).await;
+    measure_usage(state, &mut before).await;
+    let memory: i64 = sqlx::query_scalar("SELECT max(memory) FROM usage WHERE service_id = $1")
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert!(memory > 0);
+
+    // Backups, which stay on the node.
+    let backups = format!("{uri}/backups");
+    ok(admin.post(&backups, json!({})).await);
+    let backup = backed_up(admin, &uri).await;
+    assert_eq!(backup["error"], Value::Null, "{backup}");
+    settled().await;
+    let new = json!({ "path": "/home/container/extra", "text": "new" });
+    ok(admin.put(&text, new).await);
+    let one = format!("{backups}/{}", backup["id"]);
+    let (status, file) = content(admin, Method::GET, &one, Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(file.starts_with(&[0x1f, 0x8b]));
+    ok(admin.post(&format!("{one}/restore"), json!({})).await);
+    assert_eq!(settled().await["status"], "running");
+    assert_eq!(read("extra").await, None);
+    assert_eq!(read("My%20plugins/a.yml").await.as_deref(), Some("two\n"));
+    assert_eq!(admin.delete(&one).await, StatusCode::NO_CONTENT);
+
+    // Everything still works after a restart of Wings.
+    restart();
+    for _ in 0..200 {
+        let (_, details) = admin.get(&uri).await;
+        if details["status"] == "running" && read("config.json").await.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(settled().await["status"], "running");
+
+    let access = json!({ "public_port": other, "extra_ports": "" });
+    ok(admin.put(&format!("{uri}/access"), access).await);
+    says(&format!("Port {other} for")).await;
+    let settings = json!({ "memory_mb": 128, "settings": {
+        "NAME": "New", "docker_image": "voltadactyl-test-egg:2",
+    } });
+    ok(admin.put(&format!("{uri}/settings"), settings).await);
+    says(&format!("Port {other} for New")).await;
+    // A port that's taken brings back the old settings.
+    let listener = std::net::TcpListener::bind(("0.0.0.0", taken)).unwrap();
+    let access = json!({ "public_port": taken });
+    let (status, body) = admin.put(&format!("{uri}/access"), access).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    drop(listener);
+    let (_, details) = admin.get(&uri).await;
+    assert_eq!(details["public_port"], other);
+    assert_eq!(details["status"], "running", "{details}");
+
+    ok(admin.post(&format!("{uri}/restart"), json!({})).await);
+    assert_eq!(settled().await["status"], "running");
+    ok(admin.post(&format!("{uri}/suspend"), json!({})).await);
+    assert_eq!(settled().await["status"], "suspended");
+    ok(admin.post(&format!("{uri}/unsuspend"), json!({})).await);
+    ok(admin.post(&format!("{uri}/start"), json!({})).await);
+    assert_eq!(settled().await["status"], "running");
+    ok(admin.post(&format!("{uri}/stop"), json!({})).await);
+    assert_eq!(settled().await["status"], "stopped");
+    ok(admin.post(&format!("{uri}/reinstall"), json!({})).await);
+    assert_eq!(settled().await["status"], "running");
+    assert_eq!(
+        list("").await,
+        ["config.json", "eula.txt", "game.sh", "server.properties"]
+    );
+    remove(admin, &uri).await;
 }

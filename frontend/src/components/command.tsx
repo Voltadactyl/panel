@@ -20,7 +20,7 @@ export function Command({ label, text }: { label: string; text: string }) {
 
   return (
     <div className="rounded-md bg-ink p-4 text-bone">
-      <code className="block text-sm leading-relaxed break-all select-all">
+      <code className="block text-sm leading-relaxed break-all whitespace-pre-wrap select-all">
         {text}
       </code>
       <div className="mt-3 flex items-center gap-4">

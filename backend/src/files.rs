@@ -14,7 +14,11 @@ use axum::{
 };
 use futures_util::{StreamExt, TryStreamExt, stream};
 use russh_sftp::{
-    client::{SftpSession, error::Error, fs::File},
+    client::{
+        SftpSession,
+        error::Error,
+        fs::{File, Metadata, ReadDir},
+    },
     protocol::{FileType, OpenFlags, StatusCode as SftpStatus},
 };
 use serde::{Deserialize, Serialize};
@@ -24,18 +28,109 @@ use tokio_util::io::{ReaderStream, StreamReader};
 use crate::{
     AppState,
     activity::Log,
-    docker,
+    docker, eggs,
     error::ApiError,
+    nodes::Host,
     services::{self, Place},
+    wings,
 };
 
 /// The largest file to edit in the browser, in bytes.
 const MOST_TEXT: u64 = 1024 * 1024;
 const NOT_THERE: ApiError = ApiError::NotFound("This file or folder no longer exists.");
 
+type Done<T> = Result<T, Error>;
+
+/// An SFTP connection. On Wings, the folder that everything is in there is called `/`, but the
+/// panel uses the same paths as in the service's container everywhere.
+pub struct Sftp {
+    session: SftpSession,
+    /// Keeps the connection to Wings open.
+    wings: Option<russh::client::Handle<wings::Visitor>>,
+}
+
+impl Sftp {
+    fn path(&self, path: impl Into<String>) -> String {
+        let path = path.into();
+        if self.wings.is_none() {
+            return path;
+        }
+        match path.strip_prefix(eggs::HOME) {
+            Some("") => "/".into(),
+            Some(rest) => rest.into(),
+            None => path,
+        }
+    }
+
+    pub async fn create(&self, path: impl Into<String>) -> Done<File> {
+        self.session.create(self.path(path)).await
+    }
+
+    pub async fn create_dir(&self, path: impl Into<String>) -> Done<()> {
+        self.session.create_dir(self.path(path)).await
+    }
+
+    pub async fn metadata(&self, path: impl Into<String>) -> Done<Metadata> {
+        self.session.metadata(self.path(path)).await
+    }
+
+    pub async fn symlink_metadata(&self, path: impl Into<String>) -> Done<Metadata> {
+        self.session.symlink_metadata(self.path(path)).await
+    }
+
+    pub async fn open(&self, path: impl Into<String>) -> Done<File> {
+        self.session.open(self.path(path)).await
+    }
+
+    pub async fn open_with_flags(&self, path: impl Into<String>, flags: OpenFlags) -> Done<File> {
+        self.session.open_with_flags(self.path(path), flags).await
+    }
+
+    pub async fn read_dir(&self, path: impl Into<String>) -> Done<ReadDir> {
+        self.session.read_dir(self.path(path)).await
+    }
+
+    pub async fn remove_dir(&self, path: impl Into<String>) -> Done<()> {
+        self.session.remove_dir(self.path(path)).await
+    }
+
+    pub async fn remove_file(&self, path: impl Into<String>) -> Done<()> {
+        self.session.remove_file(self.path(path)).await
+    }
+
+    pub async fn rename(&self, from: impl Into<String>, to: impl Into<String>) -> Done<()> {
+        self.session.rename(self.path(from), self.path(to)).await
+    }
+
+    /// Puts a file in the place of another one.
+    async fn replace(&self, from: &str, to: &str) -> Result<(), ApiError> {
+        if self.wings.is_none() {
+            return match self.session.posix_rename(from, to).await.map_err(explain)? {
+                true => Ok(()),
+                false => Err(ApiError::internal("the files helper can't replace files")),
+            };
+        }
+        // Wings refuses to rename to something that's there, so that goes out of the way first.
+        let old = format!("{to}.old");
+        let had_one = self.symlink_metadata(to).await.is_ok();
+        if had_one {
+            let _ = self.remove_file(&old).await;
+            self.rename(to, &old).await.map_err(explain)?;
+        }
+        let moved = self.rename(from, to).await;
+        if had_one {
+            match &moved {
+                Ok(()) => drop(self.remove_file(&old).await),
+                Err(_) => drop(self.rename(&old, to).await),
+            }
+        }
+        moved.map_err(explain)
+    }
+}
+
 /// A connection to the files of a service.
 pub struct Files {
-    pub sftp: SftpSession,
+    pub sftp: Sftp,
     /// The folders whose contents are kept, with the most important one first.
     folders: Vec<String>,
     service: String,
@@ -48,14 +143,24 @@ impl Files {
 
     /// Like [`Self::open`], for the panel's own work on a service.
     pub async fn at(place: &Place) -> Result<Self, ApiError> {
-        let (stream, folders) = docker::open_files(&place.docker, &place.container)
-            .await
-            .map_err(ApiError::Docker)?;
-        let sftp = SftpSession::new(stream).await.map_err(ApiError::internal)?;
+        let (session, wings, folders) = match &place.host {
+            Host::Docker(docker) => {
+                let (stream, folders) = docker::open_files(docker, &place.container)
+                    .await
+                    .map_err(ApiError::Docker)?;
+                (SftpSession::new(stream).await, None, folders)
+            }
+            Host::Wings(wings) => {
+                let connection = wings.files(&place.container).await?;
+                let session = SftpSession::new(connection.stream).await;
+                (session, Some(connection.session), vec![eggs::HOME.into()])
+            }
+        };
+        let session = session.map_err(ApiError::internal)?;
         // Slow disks and large folders can take longer than the default.
-        sftp.set_timeout(60);
+        session.set_timeout(60);
         Ok(Self {
-            sftp,
+            sftp: Sftp { session, wings },
             folders,
             service: place.name.clone(),
         })
@@ -88,11 +193,7 @@ impl Files {
             let mut file = self.sftp.create(&partial).await.map_err(explain)?;
             write(&mut file).await?;
             file.close().await.map_err(ApiError::internal)?;
-            let replaced = self.sftp.posix_rename(&partial, path).await;
-            match replaced.map_err(explain)? {
-                true => Ok(()),
-                false => Err(ApiError::internal("the files helper can't replace files")),
-            }
+            self.sftp.replace(&partial, path).await
         };
         let saved = save.await;
         if saved.is_err() {

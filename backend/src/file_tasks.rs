@@ -25,10 +25,12 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     AppState,
     activity::Log,
-    docker,
+    docker, eggs,
     error::ApiError,
     files::{Files, explain},
+    nodes::Host,
     services,
+    wings::Wings,
 };
 
 /// What the panel is doing with a service's files, or how the last of that went.
@@ -114,8 +116,9 @@ async fn run_script(
         tracing::warn!(?error, id, "couldn't reach files");
         "The panel can't reach this service's files."
     })?;
+    let docker = place.host.docker().map_err(|error| error.to_string())?;
     let (code, output) =
-        docker::run_with_files(&place.docker, &place.container, script, env, arguments).await?;
+        docker::run_with_files(docker, &place.container, script, env, arguments).await?;
     if code == Some(0) {
         return Ok(());
     }
@@ -155,14 +158,27 @@ pub async fn zip(
     if !is_name(&name) {
         return Err(ApiError::Invalid("Enter a name without slashes."));
     }
-    if !name.to_lowercase().ends_with(".zip") {
-        name += ".zip";
+    let place = services::files(&state, id).await?;
+    // Wings only makes this kind of archive.
+    let end = match place.host {
+        Host::Docker(_) => ".zip",
+        Host::Wings(_) => ".tar.gz",
+    };
+    if !name.to_lowercase().ends_with(end) {
+        name = name.trim_end_matches(".zip").to_owned() + end;
     }
-    let files = Files::open(&state, id).await?;
+    let files = Files::at(&place).await?;
     let folder = files.check(&new.folder)?;
     let to = files.check_inside(&format!("{folder}/{name}"))?;
     if files.sftp.symlink_metadata(&to).await.is_ok() {
         return Err(EXISTS);
+    }
+    let target = files.target(&to);
+    if let Host::Wings(wings) = place.host {
+        let work = pack_on_wings(wings, place.container, files, folder, new.names, to);
+        let status = run(&state, id, format!("Making {name}"), work)?;
+        log.write("Zipped", &target).await;
+        return Ok(status);
     }
     let env = vec![format!("FOLDER={folder}"), format!("TO={to}")];
     // Otherwise one that starts with a dash would be an option.
@@ -170,8 +186,47 @@ pub async fn zip(
     let script = include_str!("scripts/zip.sh");
     let work = run_script(state.clone(), id, script, env, names);
     let status = run(&state, id, format!("Making {name}"), work)?;
-    log.write("Zipped", &files.target(&to)).await;
+    log.write("Zipped", &target).await;
     Ok(status)
+}
+
+/// What Wings calls a path of the panel.
+fn on_wings(path: &str) -> &str {
+    match path.strip_prefix(eggs::HOME) {
+        Some("") | None => "/",
+        Some(rest) => rest,
+    }
+}
+
+async fn pack_on_wings(
+    wings: Wings,
+    server: String,
+    files: Files,
+    folder: String,
+    names: Vec<String>,
+    to: String,
+) -> Result<(), String> {
+    let made = wings.compress(&server, on_wings(&folder), &names).await?;
+    let renamed = files.sftp.rename(format!("{folder}/{made}"), to).await;
+    renamed.map_err(|_| format!("The archive is there, but it's called {made}."))
+}
+
+/// Unpacks a file in one folder into another.
+async fn unpack_on_wings(
+    wings: Wings,
+    server: String,
+    files: Files,
+    from: String,
+    to: String,
+) -> Result<(), String> {
+    // Fails if it's there already, which is fine.
+    let _ = files.sftp.create_dir(&to).await;
+    let to = on_wings(&to);
+    // Wings wants the path from the folder it goes to.
+    let up = to.split('/').filter(|part| !part.is_empty()).count();
+    let file = "../".repeat(up) + on_wings(&from).trim_start_matches('/');
+    wings.decompress(&server, to, &file).await?;
+    Ok(())
 }
 
 const EXISTS: ApiError = ApiError::Conflict("Something with this name already exists.");
@@ -194,7 +249,8 @@ pub async fn unzip(
     Path(id): Path<i64>,
     Json(new): Json<Unzip>,
 ) -> Result<StatusCode, ApiError> {
-    let files = Files::open(&state, id).await?;
+    let place = services::files(&state, id).await?;
+    let files = Files::at(&place).await?;
     let from = files.check_inside(&new.path)?;
     let to = files.check(&new.to)?;
     let lower = from.to_lowercase();
@@ -215,11 +271,19 @@ pub async fn unzip(
         ));
     }
     let name = from.rsplit('/').next().unwrap_or_default();
+    let target = files.target(&from);
+    if let Host::Wings(wings) = place.host {
+        let text = format!("Unpacking {name}");
+        let work = unpack_on_wings(wings, place.container, files, from, to);
+        let status = run(&state, id, text, work)?;
+        log.write("Unpacked", &target).await;
+        return Ok(status);
+    }
     let env = vec![format!("FROM={from}"), format!("TO={to}")];
     let script = include_str!("scripts/unzip.sh");
     let work = run_script(state.clone(), id, script, env, Vec::new());
     let status = run(&state, id, format!("Unpacking {name}"), work)?;
-    log.write("Unpacked", &files.target(&from)).await;
+    log.write("Unpacked", &target).await;
     Ok(status)
 }
 
@@ -248,9 +312,14 @@ pub async fn search(
     if text.chars().count() < 2 || text.len() > 200 || text.contains(char::is_control) {
         return Err(ApiError::Invalid("Search for 2 to 200 characters."));
     }
-    let files = Files::open(&state, id).await?;
-    let folder = files.check(&query.path)?;
     let place = services::files(&state, id).await?;
+    let Host::Docker(docker) = &place.host else {
+        return Err(ApiError::Conflict(
+            "Searching doesn't work on nodes with Wings yet.",
+        ));
+    };
+    let files = Files::at(&place).await?;
+    let folder = files.check(&query.path)?;
     let env = vec![
         format!("FOLDER={folder}"),
         format!("TEXT={text}"),
@@ -258,10 +327,9 @@ pub async fn search(
         "LC_ALL=C.UTF-8".into(),
     ];
     let script = include_str!("scripts/search.sh");
-    let (code, output) =
-        docker::run_with_files(&place.docker, &place.container, script, env, Vec::new())
-            .await
-            .map_err(ApiError::Docker)?;
+    let (code, output) = docker::run_with_files(docker, &place.container, script, env, Vec::new())
+        .await
+        .map_err(ApiError::Docker)?;
     if code != Some(0) {
         return Err(ApiError::NotFound("This folder no longer exists."));
     }
