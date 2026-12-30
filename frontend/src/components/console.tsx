@@ -1,22 +1,35 @@
 "use client"
 
+import { ComputerTerminal01Icon, File01Icon } from "@hugeicons/core-free-icons"
 import { useRef, useState } from "react"
 
 import { sendCommand } from "@/app/actions"
+import { Icon } from "@/components/icon"
 import { Terminal } from "@/components/terminal"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { cn } from "@/lib/utils"
 
-/** A service's live output, with a box for commands if it's a game. */
+const VIEWS = [
+  { id: "output", label: "Output", icon: File01Icon },
+  { id: "shell", label: "Shell", icon: ComputerTerminal01Icon },
+] as const
+
+/** A service's live output with a box for a game's commands, and a shell inside its container. */
 export function Console({
   id,
   name,
-  takesCommands,
+  isGame,
+  isRunning,
 }: {
   id: number
   name: string
-  takesCommands: boolean
+  isGame: boolean
+  isRunning: boolean
 }) {
+  const [view, setView] = useState<"output" | "shell">("output")
+  /** Stays open while you look at the output, and only starts once you want it. */
+  const [hasShell, setHasShell] = useState(false)
   const [extra, setExtra] = useState<{ text: string }>()
   const [command, setCommand] = useState("")
   const [error, setError] = useState<string>()
@@ -52,8 +65,46 @@ export function Console({
 
   return (
     <>
-      <Terminal id={id} name={name} follows extra={extra} />
-      {takesCommands && (
+      <div className="overflow-hidden rounded-md bg-ink">
+        <div
+          role="group"
+          aria-label="Show"
+          className="flex border-b border-bone/20 px-2"
+        >
+          {VIEWS.map(({ id, label, icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={view === id}
+              onClick={() => {
+                setView(id)
+                if (id === "shell") setHasShell(true)
+              }}
+              className={cn(
+                "flex h-11 items-center gap-2 border-y-3 border-transparent px-3 text-sm font-medium text-bone/70 outline-none hover:text-bone focus-visible:ring-3 focus-visible:ring-bone focus-visible:ring-inset",
+                view === id && "border-b-[#f0673b] text-bone"
+              )}
+            >
+              <Icon icon={icon} className="size-4.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className={cn(view !== "output" && "hidden")}>
+          <Terminal id={id} name={name} follows extra={extra} />
+        </div>
+        {hasShell && isRunning && (
+          <div className={cn(view !== "shell" && "hidden")}>
+            <Terminal id={id} name={name} />
+          </div>
+        )}
+        {view === "shell" && !isRunning && (
+          <p className="flex h-104 items-center justify-center p-4 text-bone/70">
+            Start the service to open a shell in it.
+          </p>
+        )}
+      </div>
+      {isGame && isRunning && view === "output" && (
         <form onSubmit={submit} className="mt-3 flex gap-2">
           <Input
             aria-label="Command"
@@ -71,7 +122,7 @@ export function Console({
           </Button>
         </form>
       )}
-      {error && (
+      {error && view === "output" && (
         <p role="alert" className="mt-3 text-destructive">
           {error}
         </p>

@@ -118,7 +118,7 @@ export function Terminal({
   }, [extra])
 
   return (
-    <div className="overflow-hidden rounded-md bg-ink p-4">
+    <div className="overflow-hidden bg-ink p-4">
       <div
         ref={box}
         role="group"

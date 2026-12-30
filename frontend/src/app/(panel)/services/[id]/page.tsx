@@ -7,7 +7,6 @@ import { ActionForm } from "@/components/action-form"
 import { Console } from "@/components/console"
 import { Logs } from "@/components/logs"
 import { SourceFields } from "@/components/settings-fields"
-import { Terminal } from "@/components/terminal"
 import type { Source, Template } from "@/lib/api"
 import { formatDate } from "@/lib/format"
 import { getService, type ServiceProps } from "@/lib/service"
@@ -39,8 +38,8 @@ async function ServiceConsole({ params }: ServiceProps) {
       <section>
         <h2 className="mb-4 text-xl font-bold">Console</h2>
         <Console
-          // A game that isn't running can't take commands.
-          takesCommands={isGame && status === "running"}
+          isGame={isGame}
+          isRunning={status === "running"}
           id={id}
           name={name}
         />
@@ -57,17 +56,6 @@ async function ServiceConsole({ params }: ServiceProps) {
           checkError={service.check_error}
         />
       )}
-
-      <section>
-        <h2 className="mb-4 text-xl font-bold">Terminal</h2>
-        {status === "running" ? (
-          <Terminal id={id} name={name} />
-        ) : (
-          <p className="text-muted-foreground">
-            Opens once the service is running.
-          </p>
-        )}
-      </section>
     </>
   )
 }
