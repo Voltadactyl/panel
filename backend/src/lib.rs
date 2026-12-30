@@ -10,6 +10,7 @@ mod buckets;
 mod captcha;
 mod databases;
 mod disk;
+mod dns;
 mod docker;
 mod eggs;
 mod error;
@@ -65,6 +66,7 @@ pub struct AppState {
     pub(crate) runtime: Arc<services::Runtime>,
     pub(crate) tickets: Arc<terminal::Tickets>,
     pub(crate) file_tasks: Arc<file_tasks::Tasks>,
+    pub(crate) dns: Arc<dns::Dns>,
     pub(crate) http: reqwest::Client,
     pub sites: Arc<Sites>,
 }
@@ -76,6 +78,11 @@ pub struct Sites {
     pub spiget: String,
     /// Where to check the answers to a captcha, by its provider.
     pub captcha: HashMap<String, String>,
+    pub cloudflare: String,
+    /// Where to look up names, in Cloudflare's JSON form.
+    pub dns: String,
+    /// A page that says which address it's visited from.
+    pub trace: String,
     /// Whether files can also be downloaded from the panel's own network. Only for tests.
     pub allow_private: bool,
 }
@@ -87,6 +94,9 @@ impl Default for Sites {
             hangar: "https://hangar.papermc.io".into(),
             spiget: "https://api.spiget.org".into(),
             captcha: captcha::sites(),
+            cloudflare: "https://api.cloudflare.com/client/v4".into(),
+            dns: "https://cloudflare-dns.com/dns-query".into(),
+            trace: "https://www.cloudflare.com/cdn-cgi/trace".into(),
             allow_private: false,
         }
     }
@@ -116,6 +126,7 @@ impl AppState {
             runtime: Arc::default(),
             tickets: Arc::default(),
             file_tasks: Arc::default(),
+            dns: Arc::default(),
             http,
             sites: Arc::default(),
         })
@@ -163,6 +174,11 @@ pub async fn measure_usage(state: &AppState, before: &mut Before) {
     if let Err(error) = usage::measure(state, before).await {
         tracing::error!(?error, "couldn't save what services use");
     }
+}
+
+/// Keeps the DNS records of game servers up to date. Runs until the panel stops.
+pub async fn watch_dns(state: AppState) {
+    dns::watch(state).await;
 }
 
 /// Stops services that use too much disk space. Runs until the panel stops.
@@ -233,6 +249,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/settings/logo",
             put(branding::set_logo).delete(branding::remove_logo),
+        )
+        .route("/api/domains", get(dns::list).post(dns::create))
+        .route("/api/domains/{id}", delete(dns::remove))
+        .route(
+            "/api/services/{id}/address",
+            get(dns::show_address).put(dns::set_address),
         )
         .route("/api/buckets", get(buckets::list).post(buckets::create))
         .route("/api/buckets/{id}", delete(buckets::remove))

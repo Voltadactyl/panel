@@ -4,7 +4,7 @@ use axum::{
     Form, Json, Router,
     body::Body,
     extract::{Path, Query},
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
     routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
@@ -22,7 +22,7 @@ use tokio_tungstenite::connect_async;
 use tower::ServiceExt;
 use voltadactyl::{
     AppState, Before, Sites, measure_usage, recover_backups, router, serve_sftp_on, watch_disks,
-    watch_schedules, watch_usage,
+    watch_dns, watch_schedules, watch_usage,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -2239,6 +2239,257 @@ async fn usage_is_measured(db: PgPool) {
     let (status, _) = admin.get(&format!("{uri}/usage?range=year")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     remove(&admin, &uri).await;
+}
+
+/// Stands in for Cloudflare, for a domain called example.com. Keeps its records here.
+async fn cloudflare(records: Arc<std::sync::Mutex<Vec<Value>>>) -> Sites {
+    let zones = get(|Query(asked): Query<Value>| async move {
+        let zone = json!([{ "id": "zone" }]);
+        let found = if asked["name"] == "example.com" {
+            zone
+        } else {
+            json!([])
+        };
+        Json(json!({ "success": true, "result": found }))
+    });
+    let (list, add, gone) = (records.clone(), records.clone(), records.clone());
+    let routes = get(move |Query(asked): Query<Value>| async move {
+        let mut found = list.lock().unwrap().clone();
+        found.retain(|one| one["name"] == asked["name.exact"]);
+        Json(json!({ "success": true, "result": found }))
+    })
+    .post(
+        move |headers: HeaderMap, Json(mut new): Json<Value>| async move {
+            if headers["authorization"] != "Bearer good" {
+                let errors = json!([{ "code": 10000, "message": "Authentication error" }]);
+                let answer = json!({ "success": false, "errors": errors });
+                return (StatusCode::FORBIDDEN, Json(answer));
+            }
+            let mut all = add.lock().unwrap();
+            new["id"] = json!(format!("r{}", rand_id()));
+            all.push(new.clone());
+            (
+                StatusCode::OK,
+                Json(json!({ "success": true, "result": new })),
+            )
+        },
+    );
+    let one = axum::routing::delete(move |Path(id): Path<String>| async move {
+        gone.lock().unwrap().retain(|one| one["id"] != id.as_str());
+        Json(json!({ "success": true, "result": { "id": id } }))
+    });
+    let dns = get(|Query(asked): Query<Value>| async move {
+        let data = match (
+            asked["name"].as_str().unwrap(),
+            asked["type"].as_str().unwrap(),
+        ) {
+            ("play.mine.net", "A") => {
+                json!([{ "type": 5, "data": "x.net." }, { "type": 1, "data": "203.0.113.10" }])
+            }
+            ("_minecraft._tcp.play.mine.net", "SRV") => {
+                json!([{ "type": 33, "data": "0 5 1000 play.mine.net." }])
+            }
+            _ => json!([]),
+        };
+        Json(json!({ "Status": 0, "Answer": data }))
+    });
+    let routes = Router::new()
+        .route("/zones", zones)
+        .route("/zones/zone/dns_records", routes)
+        .route("/zones/zone/dns_records/{id}", one)
+        .route("/dns", dns)
+        .route("/trace", get(|| async { "fl=1\nip=203.0.113.10\nts=2\n" }));
+    let address = site(routes).await;
+    Sites {
+        dns: format!("{address}/dns"),
+        trace: format!("{address}/trace"),
+        cloudflare: address,
+        ..Sites::default()
+    }
+}
+
+fn rand_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[sqlx::test]
+async fn game_servers_get_an_address(db: PgPool) {
+    let records = Arc::new(std::sync::Mutex::new(vec![
+        json!({ "id": "theirs", "type": "A", "name": "taken.example.com", "content": "203.0.113.99", "comment": null }),
+    ]));
+    let mut state = AppState::new(db.clone()).await.unwrap();
+    state.sites = Arc::new(cloudflare(records.clone()).await);
+    let admin = Client::with(&state).set_up().await;
+    let node: i64 = sqlx::query_scalar("SELECT id FROM nodes")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (name, template, port) in [
+        ("smp", "minecraft", Some(25570)),
+        ("taken", "terraria", Some(7777)),
+        ("db", "postgres", None),
+    ] {
+        if let Some(port) = port {
+            sqlx::query("INSERT INTO allocations (node_id, port) VALUES ($1, $2)")
+                .bind(node)
+                .bind(port)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let insert =
+            "INSERT INTO services (name, template, image, port, public_port, container, node_id)
+                      VALUES ($1, $2, 'x', 1, $3, $1, $4) RETURNING id";
+        let id: i64 = sqlx::query_scalar(insert)
+            .bind(name)
+            .bind(template)
+            .bind(port)
+            .bind(node)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let names = || {
+        let records = records.lock().unwrap();
+        let name = |one: &Value| format!("{} {}", one["type"], one["name"]).replace('"', "");
+        let mut names: Vec<_> = records.iter().map(name).collect();
+        names.sort();
+        names
+    };
+    let wait_for_names = async |expected: &[&str]| {
+        for _ in 0..100 {
+            if names() == expected {
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        panic!("expected {expected:?}, but there is {:?}", names());
+    };
+
+    let add = async |domain: &str, token: &str| {
+        let new = json!({ "domain": domain, "token": token, "server_ip": "203.0.113.10", "for_existing": true });
+        admin.post("/api/domains", new).await
+    };
+    for (domain, token) in [("other.org", "good"), ("example.com", "bad"), ("x", "good")] {
+        let (status, body) = add(domain, token).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    let (status, body) = add("example.com", "good").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let ours = [
+        "A smp.example.com",
+        "A taken.example.com",
+        "SRV _minecraft._tcp.smp.example.com",
+    ];
+    wait_for_names(&ours).await;
+    let saved: String = sqlx::query_scalar("SELECT token FROM domains")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!saved.contains("good"), "the token isn't encrypted");
+    let (_, list) = admin.get("/api/domains").await;
+    assert_eq!(list["own_address"], "203.0.113.10");
+    assert_eq!(list["domains"][0]["services"], 2);
+    assert_eq!(list["domains"][0]["token"], Value::Null);
+
+    let uri = |id: i64| format!("/api/services/{id}");
+    let (_, smp) = admin.get(&uri(ids[0])).await;
+    assert_eq!(smp["join"], "smp.example.com");
+    let (_, terraria) = admin.get(&uri(ids[1])).await;
+    assert_eq!(terraria["join"], "taken.example.com:7777");
+    let address = async |id: i64| admin.get(&format!("{}/address", uri(id))).await.1;
+    assert_eq!(address(ids[0]).await["is_ready"], true);
+    // The record that was already there stays the way it is.
+    let taken = address(ids[1]).await;
+    assert_eq!(taken["is_ready"], false);
+    assert!(taken["problem"].as_str().unwrap().contains("didn't make"));
+    assert_eq!(address(ids[2]).await, Value::Null);
+
+    let set = async |id: i64, address: &str| {
+        let uri = format!("{}/address", uri(id));
+        admin.put(&uri, json!({ "address": address })).await.0
+    };
+    assert_eq!(
+        set(ids[1], "example.com").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(set(ids[1], "smp.example.com").await, StatusCode::CONFLICT);
+    assert_eq!(set(ids[2], "db.example.com").await, StatusCode::CONFLICT);
+    assert_eq!(
+        set(ids[1], "Terra.example.com").await,
+        StatusCode::NO_CONTENT
+    );
+    let all = [
+        ours[0],
+        "A taken.example.com",
+        "A terra.example.com",
+        ours[2],
+    ];
+    wait_for_names(&all).await;
+
+    // Another port only changes the record with the port.
+    sqlx::query("INSERT INTO allocations (node_id, port) VALUES ($1, 25571)")
+        .bind(node)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE services SET public_port = 25571 WHERE name = 'smp'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(address(ids[0]).await["is_ready"], false);
+    let port = || {
+        let records = records.lock().unwrap();
+        let srv = records.iter().find(|one| one["type"] == "SRV").cloned();
+        srv.unwrap_or_default()["data"]["port"].clone()
+    };
+    let watch = tokio::spawn(watch_dns(state.clone()));
+    for _ in 0..100 {
+        if port() == 25571 {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    watch.abort();
+    assert_eq!(port(), 25571);
+    wait_for_names(&all).await;
+
+    // Someone else's domain needs records that they make themselves.
+    assert_eq!(set(ids[0], "play.mine.net").await, StatusCode::NO_CONTENT);
+    wait_for_names(&["A taken.example.com", "A terra.example.com"]).await;
+    let own = address(ids[0]).await;
+    assert_eq!(own["is_automatic"], false);
+    assert_eq!(own["records"][0]["is_right"], true, "{own}");
+    assert_eq!(own["records"][1]["value"], "0 5 25571 play.mine.net");
+    assert_eq!(own["records"][1]["found"], "0 5 1000 play.mine.net");
+    assert_eq!(own["is_ready"], false);
+
+    // Removing a service or a domain also removes its records, but only the panel's own.
+    sqlx::query("DELETE FROM services WHERE name = 'taken'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let watch = tokio::spawn(watch_dns(state.clone()));
+    wait_for_names(&["A taken.example.com"]).await;
+    watch.abort();
+    assert_eq!(
+        set(ids[0], "again.example.com").await,
+        StatusCode::NO_CONTENT
+    );
+    wait_for_names(&[
+        "A again.example.com",
+        "A taken.example.com",
+        "SRV _minecraft._tcp.again.example.com",
+    ])
+    .await;
+    let domain = &list["domains"][0]["id"];
+    let status = admin.delete(&format!("/api/domains/{domain}")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(names(), ["A taken.example.com"]);
+    assert_eq!(admin.get(&uri(ids[0])).await.1["join"], Value::Null);
 }
 
 #[sqlx::test]

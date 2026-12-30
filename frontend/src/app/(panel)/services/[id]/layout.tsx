@@ -47,6 +47,12 @@ async function Summary({ params }: ServiceProps) {
               <span className="text-muted-foreground">on {service.node}</span>
             )}
           </p>
+          {service.join && (
+            <p className="mt-2 font-medium break-all">
+              <span className="font-normal text-muted-foreground">Join at</span>{" "}
+              {service.join}
+            </p>
+          )}
           {service.domain && (
             <a
               href={`https://${service.domain}`}

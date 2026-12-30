@@ -20,7 +20,7 @@ use crate::{
     activity::Log,
     addons, allocations,
     auth::{CurrentUser, random_hex},
-    backups, databases, disk, docker, eggs,
+    backups, databases, disk, dns, docker, eggs,
     eggs::Egg,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
@@ -141,7 +141,7 @@ impl Drop for Claim {
 
 const COLUMNS: &str = "id, name, template, image, port, public_port, domain, env, container,
                        memory_mb, cpu_millis, disk_mb, suspended, node_id,
-                       egg, installed, extra_ports,
+                       egg, installed, extra_ports, address, domain_id,
                        (SELECT name FROM nodes WHERE nodes.id = node_id) AS node_name,
                        (SELECT host FROM nodes WHERE nodes.id = node_id) AS node_host,
                        (SELECT image FROM sources WHERE service_id = services.id) AS built_image,
@@ -169,6 +169,10 @@ struct Row {
     installed: bool,
     /// More public ports, for games from eggs.
     extra_ports: Vec<i32>,
+    /// The name that players join with.
+    address: Option<String>,
+    /// The panel's domain that it's on, if any.
+    domain_id: Option<i64>,
     node_name: String,
     node_host: Option<String>,
     /// The image the panel made, for services that are built from code.
@@ -185,6 +189,23 @@ impl Row {
             ));
         }
         Ok(())
+    }
+
+    /// Whether players of this game only need a name, because it looks up the port by itself.
+    fn finds_port(&self) -> bool {
+        let is_java = ["minecraft", "velocity", "bungeecord", "waterfall"];
+        is_java.contains(&self.template.as_str())
+            || self.egg.as_ref().is_some_and(|egg| egg.needs_eula)
+    }
+
+    /// What players enter to join, if it has a name.
+    fn join(&self) -> Option<String> {
+        let (address, port) = (self.address.as_ref()?, self.public_port?);
+        Some(if self.finds_port() {
+            address.clone()
+        } else {
+            format!("{address}:{port}")
+        })
     }
 
     fn place(&self, docker: &Docker) -> Place {
@@ -288,6 +309,7 @@ impl Row {
             },
         };
         Service {
+            join: self.join(),
             id: self.id,
             name: self.name,
             template: self.template,
@@ -312,6 +334,8 @@ pub struct Service {
     port: i32,
     public_port: Option<i32>,
     domain: Option<String>,
+    /// What players enter to join, if it has a name.
+    join: Option<String>,
     /// The name of the node it runs on, unless that's the panel's own server.
     node: Option<String>,
     /// Unix timestamp in seconds.
@@ -348,6 +372,8 @@ pub struct ServiceDetails {
     move_error: Option<String>,
     /// The services that have databases on this one.
     used_by: Vec<String>,
+    /// The name that players join with, also while it isn't used.
+    address: Option<String>,
     /// Databases and games don't speak HTTP, so they can't have a domain.
     can_have_domain: bool,
     /// What the account that asks can do with it. Admins also have "admin".
@@ -490,6 +516,80 @@ async fn states(state: &AppState, node: i64) -> Option<HashMap<String, String>> 
     }
 }
 
+/// A game server that has a name to join with.
+pub struct Addressed {
+    pub id: i64,
+    pub address: String,
+    /// The panel's domain that it's on, if any.
+    pub domain_id: Option<i64>,
+    /// The address of its node, unless that's the panel's own server.
+    pub host: Option<String>,
+    pub port: i32,
+    pub finds_port: bool,
+}
+
+/// The game servers that use a name, or only this one if it does.
+pub async fn addressed(state: &AppState, id: Option<i64>) -> Result<Vec<Addressed>, ApiError> {
+    let query = format!(
+        "SELECT {COLUMNS} FROM services
+         WHERE address IS NOT NULL AND public_port IS NOT NULL AND ($1 IS NULL OR id = $1)"
+    );
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .fetch_all(&state.db)
+        .await?;
+    let read = |row: Row| {
+        Some(Addressed {
+            finds_port: row.finds_port(),
+            id: row.id,
+            address: row.address?,
+            domain_id: row.domain_id,
+            host: row.node_host,
+            port: row.public_port?,
+        })
+    };
+    Ok(rows.into_iter().filter_map(read).collect())
+}
+
+/// Whether it's a game that players join directly.
+fn can_have_address(row: &Row) -> bool {
+    row.public_port.is_some() && (row.egg.is_some() || game(&row.template).is_some())
+}
+
+/// The game servers that could have a name but don't, with what they're called.
+pub async fn without_address(state: &AppState) -> Result<Vec<(i64, String)>, ApiError> {
+    let query = format!("SELECT {COLUMNS} FROM services WHERE address IS NULL ORDER BY id");
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .fetch_all(&state.db)
+        .await?;
+    let rows = rows.into_iter().filter(can_have_address);
+    Ok(rows.map(|row| (row.id, row.name)).collect())
+}
+
+/// Changes the name that players join with, and returns what the service is called. The
+/// container stays, because it doesn't know about this.
+pub async fn set_address(
+    state: &AppState,
+    id: i64,
+    address: Option<String>,
+    domain_id: Option<i64>,
+) -> Result<String, ApiError> {
+    let row = find(state, id).await?;
+    if address.is_some() && !can_have_address(&row) {
+        return Err(ApiError::Conflict(
+            "Only game servers with a public port can have an address.",
+        ));
+    }
+    sqlx::query("UPDATE services SET address = $2, domain_id = $3 WHERE id = $1")
+        .bind(id)
+        .bind(address)
+        .bind(domain_id)
+        .execute(&state.db)
+        .await
+        .map_err(taken)?;
+    Ok(row.name)
+}
+
 /// A service whose container runs right now.
 pub struct Running {
     pub id: i64,
@@ -587,6 +687,7 @@ pub async fn show(
     let move_error = state.runtime.move_errors().get(&id).cloned();
     let check_error = state.runtime.check_errors().get(&id).cloned();
     let can_have_domain = can_have_domain(&row.template);
+    let address = row.address.clone();
     let connection = templates::connection(&row.template, &row.name, row.port, &row.env);
     let states = states(&state, row.node_id).await;
     let egg = row.egg.as_ref();
@@ -637,6 +738,7 @@ pub async fn show(
         check_error,
         move_error,
         used_by,
+        address,
         can_have_domain,
     };
     // These hold passwords, or are about other services.
@@ -789,7 +891,7 @@ impl Access {
 }
 
 /// Accepts a domain, or the address of a page on it, and returns the domain.
-fn read_domain(text: &str) -> Result<Option<String>, ApiError> {
+pub fn read_domain(text: &str) -> Result<Option<String>, ApiError> {
     let text = text.trim().to_lowercase();
     let domain = text
         .strip_prefix("https://")
@@ -829,6 +931,7 @@ fn taken(error: sqlx::Error) -> ApiError {
         Some("services_public_port_key") => {
             "Another service on this node already uses this public port."
         }
+        Some("services_address_key") => "Another service already uses this address.",
         Some("services_domain_key") => "Another service already uses this domain.",
         _ => "A service with this name already exists.",
     };
@@ -1046,6 +1149,12 @@ pub async fn create(
     }
     transaction.commit().await?;
     log.on(id).write("Added service", &row.name).await;
+    if can_have_address(&row) {
+        // It also works without one.
+        if let Err(error) = dns::give(&state, id, &row.name).await {
+            tracing::error!(?error, id, "couldn't give a service an address");
+        }
+    }
     start_in_background(&state, row)?;
     Ok((StatusCode::CREATED, Json(Created { id })))
 }

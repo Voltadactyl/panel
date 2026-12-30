@@ -23,6 +23,8 @@ export type Service = {
   port: number
   public_port: number | null
   domain: string | null
+  /** What players enter to join, if it has a name. */
+  join: string | null
   /** The node it runs on, unless that's the panel's own server. */
   node: string | null
   created_at: number
@@ -60,6 +62,8 @@ export type ServiceDetails = Service & {
   used_by: string[]
   /** What was chosen for a game. */
   settings: Record<string, string>
+  /** The name that players join with, also while it isn't used. */
+  address: string | null
   can_have_domain: boolean
   permissions: (Permission | "admin")[]
   /** Nothing means it's your own image or repository. */
@@ -303,6 +307,29 @@ export type Backup = {
 }
 
 /** Storage that works like Amazon S3. */
+/** A domain that game servers get a name on. */
+export type Domain = {
+  id: number
+  domain: string
+  server_ip: string
+  services: number
+}
+
+/** The DNS records that a game server's name needs. */
+export type Address = {
+  /** Whether the panel makes them itself. */
+  is_automatic: boolean
+  is_ready: boolean
+  records: {
+    type: "A" | "AAAA" | "CNAME" | "SRV"
+    name: string
+    value: string
+    is_right: boolean
+    found: string | null
+  }[]
+  problem: string | null
+}
+
 export type Bucket = {
   id: number
   endpoint: string

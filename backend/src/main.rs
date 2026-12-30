@@ -3,8 +3,8 @@ use std::{env, error::Error};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::TcpListener;
 use voltadactyl::{
-    AppState, recover_backups, reset_password, router, serve_sftp, watch_disks, watch_github,
-    watch_nodes, watch_schedules, watch_usage,
+    AppState, recover_backups, reset_password, router, serve_sftp, watch_disks, watch_dns,
+    watch_github, watch_nodes, watch_schedules, watch_usage,
 };
 
 #[tokio::main]
@@ -38,6 +38,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     tokio::spawn(watch_github(state.clone()));
     tokio::spawn(watch_disks(state.clone()));
     tokio::spawn(watch_usage(state.clone()));
+    tokio::spawn(watch_dns(state.clone()));
     tokio::spawn(recover_backups(state.clone()));
     tokio::spawn(watch_schedules(state.clone()));
     tokio::spawn(serve_sftp(state.clone()));

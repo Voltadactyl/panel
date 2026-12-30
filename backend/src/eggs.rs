@@ -43,7 +43,7 @@ pub struct Egg {
     files: Vec<ConfigFile>,
     pub install: Option<Install>,
     variables: Vec<Variable>,
-    needs_eula: bool,
+    pub needs_eula: bool,
 }
 
 /// A file that has to be changed before each start, for example because it has the port.

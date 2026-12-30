@@ -85,6 +85,7 @@ const ADMIN_TABS: Tab[] = [
   { path: "", label: "General", icon: SecurityCheckIcon },
   { path: "/nodes", label: "Nodes", icon: CloudServerIcon },
   { path: "/storage", label: "Storage", icon: HardDriveIcon },
+  { path: "/domains", label: "Domains", icon: Globe02Icon },
   { path: "/eggs", label: "Eggs", icon: GameController03Icon },
   { path: "/activity", label: "Activity", icon: Activity01Icon },
 ]
@@ -127,6 +128,7 @@ function Tabs({
   const pathname = usePathname()
   // All of a game server's tabs only fit on a normal screen if they're smaller.
   const isDense = tabs.length > 8
+  const isFull = tabs.length > 12
   const list = useRef<HTMLDivElement>(null)
 
   // They don't all fit on a phone.
@@ -146,7 +148,7 @@ function Tabs({
         ref={list}
         className={cn(
           "mx-auto flex max-w-5xl overflow-x-auto [scrollbar-width:none]",
-          isDense ? "px-3 sm:px-6" : "px-2 sm:px-5"
+          isFull ? "px-3" : isDense ? "px-3 sm:px-6" : "px-2 sm:px-5"
         )}
       >
         {tabs.map(({ path, label, icon }) => {
@@ -161,6 +163,7 @@ function Tabs({
               className={cn(
                 "flex h-13 shrink-0 items-center border-y-3 border-transparent font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset",
                 isDense ? "gap-1 px-1.5 text-[13px]" : "gap-2 px-3 text-sm",
+                isFull && "sm:px-1",
                 current && "border-b-primary text-foreground"
               )}
             >

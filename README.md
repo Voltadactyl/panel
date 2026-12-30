@@ -70,6 +70,7 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **Between services:** services on the same node share a private network and connect using each other's names.
 - **Usage:** every service has graphs of its processor, memory and network use, for up to 30 days. Minecraft servers and proxies also show how many people play. The panel measures once a minute.
 - **Domains:** apps and your own images can have a domain with HTTPS. This uses the proxy that comes with Dokploy, so it needs Dokploy on the server the service runs on. Point the domain to that server with an A record first.
+- **Game server names:** add a domain that uses Cloudflare under **Admin**, **Domains**, and every new game server gets a name on it, such as `smp.example.com`. The panel makes the DNS records and keeps them up to date. A server can also use someone's own domain, such as `play.example.net`: set it on its **Network** page, which then shows which DNS records to add. Only Minecraft: Java Edition finds the port by itself. For other games, players also enter the port.
 - **Public ports:** any service can also have a port that's open to the whole internet, without HTTPS. Without a domain or a public port, a service is private.
 - **Databases:** a service can get its own databases, with their own user, on a PostgreSQL, MySQL or MariaDB service of the same node. Add them on its **Databases** page.
 - **Schedules:** the panel can start, stop, restart or back up a service, or send a game server a command, every hour, day or week or at other times with cron.
@@ -101,6 +102,7 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 | `POST /api/services` | Adds one, such as `{"name": "cache", "template": "valkey", "memory_mb": 256}` |
 | `POST /api/services/{id}/start` | Also `stop`, `restart`, `suspend`, `unsuspend`, `reinstall` and `deploy` |
 | `POST /api/services/{id}/command` | Sends a command to a game server, such as `{"command": "list"}` |
+| `PUT /api/services/{id}/address` | Sets the name of a game server, such as `{"address": "smp.example.com"}`. `GET` shows its DNS records. |
 | `GET /api/services/{id}/usage?range=day` | Shows what it used in the last `hour`, `day`, `week` or `month` |
 | `GET /api/services/{id}/files?path=/data` | Lists a folder. `DELETE` deletes a file or folder. |
 | `POST /api/services/{id}/files/zip` | Zips `{"folder": "/data", "names": ["world"], "name": "world.zip"}`. `/unzip` takes `path` and `to`, and `/fetch` takes `url` and `folder`. They go on in the background: `GET .../files/task` says how that goes. |

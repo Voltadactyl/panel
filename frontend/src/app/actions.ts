@@ -8,6 +8,7 @@ import {
   api,
   type Addons,
   type AddonSource,
+  type Address,
   type FileTask,
   type Folder,
   type FoundFile,
@@ -681,6 +682,43 @@ export async function setUpAccess(form: FormData): Promise<FormState> {
   const result = await setSignup(read(form).access === "open")
   if (result.error) return result
   redirect("/")
+}
+
+export async function addDomain(form: FormData): Promise<FormState> {
+  const { token_password, ...values } = read(form)
+  const body = {
+    ...values,
+    token: token_password,
+    for_existing: values.for_existing === "on",
+  }
+  return finish(await authedApi("/domains", { method: "POST", body }), values)
+}
+
+export async function removeDomain(id: number): Promise<FormState> {
+  return finish(await authedApi(`/domains/${Number(id)}`, { method: "DELETE" }))
+}
+
+export async function saveAddress(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const { place, name = "", own = "" } = read(form)
+  const label = name.trim()
+  const values = { place, name, own }
+  if (place === "own" ? !own.trim() : place && !label) {
+    return failed("Enter a name, or choose None.", values)
+  }
+  const address = place === "own" ? own : place ? `${label}.${place}` : ""
+  const path = `/services/${Number(id)}/address`
+  return finish(
+    await authedApi(path, { method: "PUT", body: { address } }),
+    values
+  )
+}
+
+/** The DNS records of a game server's name, and whether they work. */
+export async function checkAddress(id: number) {
+  return authedApi<Address | null>(`/services/${Number(id)}/address`)
 }
 
 export async function addBucket(form: FormData): Promise<FormState> {

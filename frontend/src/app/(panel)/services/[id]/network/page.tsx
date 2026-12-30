@@ -1,12 +1,13 @@
 import type { Metadata } from "next"
 import { Suspense } from "react"
 
-import { saveAccess } from "@/app/actions"
+import { saveAccess, saveAddress } from "@/app/actions"
 import { NoAccess } from "@/components/no-access"
 import { AccessFields } from "@/components/access-fields"
+import { AddressFields, AddressStatus } from "@/components/address"
 import { ActionForm } from "@/components/action-form"
 import { Copyable } from "@/components/copyable"
-import type { Allocation } from "@/lib/api"
+import type { Allocation, Domain } from "@/lib/api"
 import { getService, may, type ServiceProps } from "@/lib/service"
 import { authedApi, serverName } from "@/lib/session"
 
@@ -25,7 +26,10 @@ async function Network({ params }: ServiceProps) {
   if (!result.ok) return null
   const service = result.data
   if (!may(service, "admin")) return <NoAccess />
-  const allocations = await authedApi<Allocation[]>("/allocations")
+  const [allocations, domains] = await Promise.all([
+    authedApi<Allocation[]>("/allocations"),
+    authedApi<{ domains: Domain[] }>("/domains"),
+  ])
   const { id } = service
   const isGame = service.kind === "game"
   const isBehindProxy = service.settings.ONLINE_MODE === "FALSE"
@@ -48,7 +52,10 @@ async function Network({ params }: ServiceProps) {
           {service.public_port && (
             <Copyable
               label={isGame ? "Server address" : "Public address"}
-              value={`${service.node_host ?? (await serverName())}:${service.public_port}`}
+              value={
+                service.join ??
+                `${service.node_host ?? (await serverName())}:${service.public_port}`
+              }
               secret={false}
             />
           )}
@@ -61,6 +68,35 @@ async function Network({ params }: ServiceProps) {
           )}
         </dl>
       </section>
+
+      {isGame && service.public_port && (
+        <section>
+          <h2 className="text-xl font-bold">Address</h2>
+          <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
+            A name that&apos;s easier to remember than an IP address. The server
+            keeps running when you change it.
+          </p>
+          <ActionForm
+            action={saveAddress.bind(null, id)}
+            submitLabel="Save address"
+            savedMessage="Saved"
+            className="max-w-md"
+          >
+            <AddressFields
+              key={service.address}
+              address={service.address}
+              suggestion={service.name}
+              domains={domains.ok ? domains.data.domains : []}
+            />
+          </ActionForm>
+          {service.address && (
+            <AddressStatus
+              key={`${service.address} ${service.public_port}`}
+              id={id}
+            />
+          )}
+        </section>
+      )}
 
       {!isBehindProxy && (
         <section>
