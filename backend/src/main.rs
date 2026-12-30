@@ -3,8 +3,8 @@ use std::{env, error::Error};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::TcpListener;
 use voltadactyl::{
-    AppState, recover_backups, router, serve_sftp, watch_disks, watch_github, watch_nodes,
-    watch_schedules,
+    AppState, recover_backups, reset_password, router, serve_sftp, watch_disks, watch_github,
+    watch_nodes, watch_schedules,
 };
 
 #[tokio::main]
@@ -23,6 +23,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .connect_with(options)
         .await
         .map_err(|error| format!("couldn't connect to Postgres: {error}"))?;
+    let mut arguments = env::args().skip(1);
+    match (arguments.next().as_deref(), arguments.next()) {
+        (None, _) => {}
+        (Some("reset-password"), Some(username)) => {
+            let password = reset_password(&db, &username).await?;
+            println!("Log in as {username} with this password, and change it: {password}");
+            return Ok(());
+        }
+        _ => return Err("use it like this: voltadactyl reset-password USERNAME".into()),
+    }
     let state = AppState::new(db).await?;
     tokio::spawn(watch_nodes(state.clone()));
     tokio::spawn(watch_github(state.clone()));

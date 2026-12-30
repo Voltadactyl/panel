@@ -18,6 +18,7 @@ mod mail;
 mod mcp;
 mod members;
 mod nodes;
+mod password_reset;
 mod schedules;
 mod secrets;
 mod server;
@@ -26,6 +27,7 @@ mod sftp;
 mod templates;
 mod terminal;
 mod tunnel;
+mod two_factor;
 mod users;
 
 use std::{
@@ -116,6 +118,15 @@ impl AppState {
     }
 }
 
+/// Gives an account a new password, for someone at the server who can't log in anymore.
+pub async fn reset_password(db: &PgPool, username: &str) -> Result<String, Box<dyn Error>> {
+    match password_reset::rescue(db, username).await {
+        Ok(Some(password)) => Ok(password),
+        Ok(None) => Err(format!("there's no account called {username}").into()),
+        Err(error) => Err(error.to_string().into()),
+    }
+}
+
 /// Keeps the panel connected to its nodes. Runs until the panel stops.
 pub async fn watch_nodes(state: AppState) {
     nodes::stay_connected(state).await;
@@ -164,6 +175,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/setup", post(users::setup))
         .route("/api/signup", post(users::sign_up))
         .route("/api/login", post(auth::login))
+        .route("/api/login/code", post(two_factor::log_in))
+        .route("/api/password/forgot", post(password_reset::forgot))
+        .route("/api/password/reset", post(password_reset::reset))
         .route("/api/logout", post(auth::logout))
         // Checks its own single-use ticket, because browsers can't send a login token here.
         .route("/api/terminal", get(terminal::open))
@@ -176,6 +190,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/users/{id}",
             patch(users::set_role).delete(users::remove),
+        )
+        .route("/api/users/{id}/code", post(password_reset::make_code))
+        .route(
+            "/api/users/{id}/two-factor",
+            delete(two_factor::disable_for),
         )
         .route("/api/settings", get(mail::show))
         .route("/api/settings/signup", put(mail::set_signup))
@@ -248,6 +267,12 @@ pub fn router(state: AppState) -> Router {
     let account = Router::new()
         .route("/api/account/profile", put(account::set_profile))
         .route("/api/account/password", put(account::set_password))
+        .route(
+            "/api/account/two-factor",
+            post(two_factor::start)
+                .put(two_factor::enable)
+                .delete(two_factor::disable),
+        )
         .route("/api/account/email", put(account::set_email))
         .route(
             "/api/account/confirmation",

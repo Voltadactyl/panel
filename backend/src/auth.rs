@@ -23,7 +23,7 @@ use crate::{
     branding::{self, Brand},
     captcha,
     error::ApiError,
-    mail, users,
+    mail, two_factor, users,
 };
 
 pub const MAX_PASSWORD_BYTES: usize = 512;
@@ -94,6 +94,9 @@ pub struct CurrentUser {
     pub email_confirmed: bool,
     pub must_confirm_email: bool,
     pub is_admin: bool,
+    /// Whether it also needs a code to log in.
+    #[sqlx(default)]
+    pub two_factor: bool,
     /// The API key it uses, instead of being logged in.
     #[serde(skip)]
     #[sqlx(skip)]
@@ -210,7 +213,8 @@ async fn find_user(db: &PgPool, headers: &HeaderMap) -> Result<Option<CurrentUse
     };
     let user = sqlx::query_as(
         "SELECT users.id, username, first_name, last_name, email, email_confirmed,
-                must_confirm_email, is_admin
+                must_confirm_email, is_admin,
+                EXISTS (SELECT 1 FROM two_factor WHERE user_id = users.id AND enabled) AS two_factor
          FROM sessions
          JOIN users ON users.id = sessions.user_id
          WHERE sessions.token_hash = $1 AND sessions.expires_at > now()",
@@ -242,6 +246,25 @@ pub async fn start_session(db: &PgPool, user_id: i64) -> Result<NewSession, ApiE
     .execute(db)
     .await?;
     Ok(NewSession { token })
+}
+
+/// What the right password gives.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum LoggedIn {
+    Yes(NewSession),
+    /// Has to be sent back with a code.
+    NeedsCode {
+        ticket: String,
+    },
+}
+
+/// Starts a session for someone who proved who they are.
+pub async fn finish_login(state: &AppState, user: i64) -> Result<NewSession, ApiError> {
+    let name = users::name(&state.db, user).await?;
+    let session = start_session(&state.db, user).await?;
+    Log::of(state, &name).write("Logged in", "").await;
+    Ok(session)
 }
 
 #[derive(Serialize)]
@@ -280,31 +303,27 @@ pub struct Credentials {
 pub async fn login(
     State(state): State<AppState>,
     Json(credentials): Json<Credentials>,
-) -> Result<Json<NewSession>, ApiError> {
+) -> Result<Json<LoggedIn>, ApiError> {
     const WRONG: ApiError = ApiError::Unauthorized("Wrong username, email or password.");
 
     if credentials.password.len() > MAX_PASSWORD_BYTES {
         return Err(WRONG);
     }
     captcha::check(&state, credentials.captcha.as_deref()).await?;
-    let found: Option<(i64, String, String)> = sqlx::query_as(
-        "SELECT id, username, password_hash FROM users WHERE username = $1 OR email = $1",
-    )
-    .bind(credentials.username.trim().to_lowercase())
-    .fetch_optional(&state.db)
-    .await?;
-    let (user, hash) = found
-        .map(|(id, username, hash)| ((id, username), hash))
-        .unzip();
+    let found: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE username = $1 OR email = $1")
+            .bind(credentials.username.trim().to_lowercase())
+            .fetch_optional(&state.db)
+            .await?;
+    let (user, hash) = found.unzip();
     let valid = state.passwords.verify(credentials.password, hash).await?;
-    match user {
-        Some((id, username)) if valid => {
-            let session = start_session(&state.db, id).await?;
-            Log::of(&state, &username).write("Logged in", "").await;
-            Ok(Json(session))
-        }
-        _ => Err(WRONG),
-    }
+    let user = user.filter(|_| valid).ok_or(WRONG)?;
+    Ok(Json(if two_factor::is_on(&state.db, user).await? {
+        let ticket = two_factor::new_ticket(&state.db, user).await?;
+        LoggedIn::NeedsCode { ticket }
+    } else {
+        LoggedIn::Yes(finish_login(&state, user).await?)
+    }))
 }
 
 pub async fn logout(

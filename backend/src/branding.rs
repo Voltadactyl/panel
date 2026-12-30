@@ -29,6 +29,16 @@ pub async fn load(db: &PgPool) -> Result<Brand, sqlx::Error> {
         .await
 }
 
+/// What the panel calls itself.
+pub async fn name(db: &PgPool) -> Result<String, sqlx::Error> {
+    let name = load(db).await?.name;
+    Ok(if name.is_empty() {
+        "Voltadactyl".into()
+    } else {
+        name
+    })
+}
+
 pub async fn logo(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     const NONE: ApiError = ApiError::NotFound("This panel uses the normal logo.");
     let version = load(&state.db).await?.logo.ok_or(NONE)?;

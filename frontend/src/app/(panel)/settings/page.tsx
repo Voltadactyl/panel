@@ -11,6 +11,7 @@ import { Copyable } from "@/components/copyable"
 import { EmailForm } from "@/components/email-form"
 import { LoadError } from "@/components/load-error"
 import { Section } from "@/components/section"
+import { TwoFactor } from "@/components/two-factor"
 import type { ApiKey, Confirmation } from "@/lib/api"
 import { authedApi, getSession, panelUrl } from "@/lib/session"
 
@@ -114,6 +115,13 @@ async function Settings() {
             hint="At least 12 characters"
           />
         </ActionForm>
+      </Section>
+
+      <Section
+        title="Two-factor login"
+        description="Asks for a code from your phone after your password, also for SFTP. A stolen password isn't enough then."
+      >
+        <TwoFactor isOn={user.two_factor} />
       </Section>
 
       {keys.ok && (

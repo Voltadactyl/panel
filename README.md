@@ -41,6 +41,16 @@ The first time you open the panel, it guides you through setup:
 
 Do this right after deploying, because until then anyone who opens the panel can.
 
+## Passwords and two-factor login
+
+Turn on two-factor login under **Settings** to also need a code from an authenticator app, on the panel and for SFTP. Do this at least for admin accounts.
+
+People who forget their password can get a code by email. An admin can also make one, or turn off someone's two-factor login, with **Login help** under **Admin**. If no admin can log in anymore, run this in the panel's container. It shows a new password and turns off two-factor login for that account.
+
+```bash
+voltadactyl reset-password USERNAME
+```
+
 ## Services
 
 Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Uptime Kuma, n8n or any Docker image. Open a service to use its console, see its connection details, or stop it.
@@ -49,7 +59,7 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **Minecraft networks:** add Velocity, BungeeCord or Waterfall and enter the names of the servers behind it. On those servers, choose to let players join through a proxy. They then trust the proxy and have no public port.
 - **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token.
 - **Console:** shows a service's output live, and can switch to a shell inside its container. Game servers also have a box to send commands.
-- **Files:** browse, edit, upload and download a service's files, also while it's stopped. For large uploads, turn on SFTP (see [Deploy on Dokploy](#deploy-on-dokploy)) and use the address on the service's **Files** page with your panel password. The first time, the panel builds a small helper image for this on the node.
+- **Files:** browse, edit, upload and download a service's files, also while it's stopped. For large uploads, turn on SFTP (see [Deploy on Dokploy](#deploy-on-dokploy)) and use the address on the service's **Files** page with your panel password. With two-factor login on, set your program to ask for the password (in FileZilla, the logon type **Interactive**), so that it can ask for a code too. The first time, the panel builds a small helper image for this on the node.
 - **Software:** change a Minecraft server's type and version, and install plugins, mods and modpacks from Modrinth, Hangar and SpigotMC. Modpacks come from Modrinth and change the server's type and version, so back up first.
 - **Backups:** make, download and restore copies of a service's data. A Minecraft server keeps running while one is made, and other services freeze for a moment. You can make 10 per service, and the panel keeps the newest 7 that a schedule made. They stay on the service's node, unless you add an S3 bucket under **Admin**, **Storage** and choose it on the node's page.
 - **Users:** give accounts that aren't admins access to a service, and choose what they can do with it. They don't see other services.

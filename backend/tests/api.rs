@@ -1266,6 +1266,24 @@ async fn files_are_served_over_sftp(db: PgPool) {
         !out.contains("large") && err.contains("no longer exists"),
         "{out}\n{err}"
     );
+
+    // With two-factor login it also asks for a code, but only once for the same person.
+    let two_factor = "/api/account/two-factor";
+    let current = json!({ "current_password": PASSWORD });
+    let (_, setup) = admin.post(two_factor, current).await;
+    let url = setup["url"].as_str().unwrap();
+    let code = json!({ "code": app_code(url, -1) });
+    assert_eq!(admin.put(two_factor, code).await.0, StatusCode::OK);
+    let (_, err) = run(&user, PASSWORD, "ls\n").await;
+    assert!(err.contains("Permission denied"), "{err}");
+    let answers =
+        "#!/bin/sh\ncase \"$1\" in *code*) echo \"$CODE\";; *) echo \"$PASSWORD\";; esac\n";
+    std::fs::write(&ask, answers.replace("$CODE", &app_code(url, 0))).unwrap();
+    let (out, err) = run(&user, PASSWORD, "ls\n").await;
+    assert!(out.contains("large"), "{out}\n{err}");
+    std::fs::write(&ask, answers.replace("$CODE", "none")).unwrap();
+    let (out, err) = run(&user, PASSWORD, "ls\n").await;
+    assert!(out.contains("large"), "{out}\n{err}");
     remove(&admin, &uri).await;
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -2429,4 +2447,197 @@ async fn secrets_are_encrypted_in_the_database(db: PgPool) {
         .await
         .unwrap();
     assert!(AppState::new(db).await.is_err());
+}
+
+/// The code that someone's app would show now, or a bit later.
+fn app_code(url: &str, later: i64) -> String {
+    let secret = url.split("secret=").nth(1).unwrap();
+    let secret = secret.split('&').next().unwrap();
+    // The panel's own way of making codes is checked against the standard elsewhere, so this uses
+    // another one.
+    let script = "import base64, hmac, struct, sys, time
+key = base64.b32decode(sys.argv[1])
+step = int(time.time()) // 30 + int(sys.argv[2])
+tag = hmac.new(key, struct.pack('>q', step), 'sha1').digest()
+start = tag[19] & 15
+print('%06d' % ((struct.unpack('>I', tag[start:start + 4])[0] & 0x7fffffff) % 10**6))";
+    let output = Command::new("python3")
+        .args(["-c", script, secret, &later.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+#[sqlx::test]
+async fn logging_in_can_need_a_code(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let other = admin.login("admin").await;
+    let uri = "/api/account/two-factor";
+    let wrong = json!({ "current_password": "wrong password" });
+    assert_eq!(
+        admin.post(uri, wrong).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let password = json!({ "current_password": PASSWORD });
+    let (status, setup) = admin.post(uri, password.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let url = setup["url"].as_str().unwrap();
+    assert!(url.starts_with("otpauth://totp/Voltadactyl:admin?secret="));
+
+    // It's not on until a code was right.
+    let wrong = json!({ "code": "000000" });
+    assert_eq!(
+        admin.put(uri, wrong).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let login = async || admin.post("/api/login", account("admin")).await.1;
+    assert!(login().await["token"].is_string());
+    let code = app_code(url, -1);
+    let (status, recovery) = admin.put(uri, json!({ "code": code })).await;
+    assert_eq!(status, StatusCode::OK, "{recovery}");
+    assert_eq!(recovery["codes"].as_array().unwrap().len(), 10);
+    assert_eq!(other.get("/api/services").await.0, StatusCode::UNAUTHORIZED);
+    let (_, session) = admin.get("/api/session").await;
+    assert_eq!(session["user"]["two_factor"], true);
+
+    let step = login().await;
+    assert_eq!(step["token"], Value::Null);
+    let ticket = &step["ticket"];
+    let answer = async |ticket: &Value, code: &str| {
+        let answer = json!({ "ticket": ticket, "code": code });
+        admin.post("/api/login/code", answer).await
+    };
+    // The one that turned it on doesn't work again.
+    assert_eq!(
+        answer(ticket, &code).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(answer(&json!("x"), &code).await.0, StatusCode::UNAUTHORIZED);
+    let next = app_code(url, 0);
+    let (status, body) = answer(ticket, &format!("{} {}", &next[..3], &next[3..])).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["token"].is_string());
+    let (status, _) = answer(ticket, &app_code(url, 1)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let recovery = recovery["codes"][0].as_str().unwrap();
+    let step = login().await;
+    assert_eq!(answer(&step["ticket"], recovery).await.0, StatusCode::OK);
+    let step = login().await;
+    let (status, _) = answer(&step["ticket"], recovery).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Guessing stops working, even with a new ticket each time.
+    let mut statuses = Vec::new();
+    for _ in 0..11 {
+        let step = login().await;
+        statuses.push(answer(&step["ticket"], "123").await.0);
+    }
+    assert_eq!(statuses[0], StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+
+    // Another admin can turn it off, and so can the server's owner.
+    let (_, made) = admin.post("/api/users", account("second")).await;
+    let role = json!({ "is_admin": true });
+    let second = format!("/api/users/{}", made["id"]);
+    admin.send(Method::PATCH, &second, Some(role)).await;
+    let helper = admin.login("second").await;
+    let id = &session["user"]["id"];
+    let status = helper.delete(&format!("/api/users/{id}/two-factor")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(login().await["token"].is_string());
+    let new = voltadactyl::reset_password(&db, "admin").await.unwrap();
+    assert_eq!(login().await["token"], Value::Null);
+    let credentials = json!({ "username": "admin", "password": new });
+    let (status, _) = admin.post("/api/login", credentials).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[sqlx::test]
+async fn forgotten_passwords_can_be_replaced(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let forgot = json!({ "username": "Admin@example.com" });
+    let (status, _) = admin.post("/api/password/forgot", forgot.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (port, mut mail) = mail_server().await;
+    let smtp = json!({
+        "host": "127.0.0.1", "port": port, "security": "none",
+        "username": "", "password": "", "from": "panel@example.com",
+    });
+    admin.put("/api/settings/smtp", smtp).await;
+    // An address that was never confirmed could be someone else's.
+    let (status, _) = admin.post("/api/password/forgot", forgot.clone()).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    sqlx::query("UPDATE users SET email_confirmed = true")
+        .execute(&db)
+        .await
+        .unwrap();
+    let nobody = json!({ "username": "nobody" });
+    let (status, _) = admin.post("/api/password/forgot", nobody).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    for _ in 0..2 {
+        let (status, _) = admin.post("/api/password/forgot", forgot.clone()).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+    let message = timeout(Duration::from_secs(10), mail.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    sleep(Duration::from_millis(300)).await;
+    assert!(mail.try_recv().is_err(), "only one email a minute");
+    let code: String = message
+        .split("password is ")
+        .nth(1)
+        .unwrap()
+        .chars()
+        .take(8)
+        .collect();
+
+    let reset = async |code: &str, password: &str| {
+        let new = json!({ "username": "admin", "code": code, "password": password });
+        admin.post("/api/password/reset", new).await.0
+    };
+    assert_eq!(
+        reset(&code, "short").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        reset("x", "a whole new password").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(admin.get("/api/services").await.0, StatusCode::OK);
+    assert_eq!(
+        reset(&code, "a whole new password").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(admin.get("/api/services").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reset(&code, "a whole new password").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let credentials = json!({ "username": "admin", "password": "a whole new password" });
+    let (status, body) = admin.post("/api/login", credentials).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // An admin can also hand out a code, which stops working after five wrong ones.
+    let admin = Client {
+        api: admin.api.clone(),
+        token: Some(body["token"].as_str().unwrap().into()),
+    };
+    let (_, made) = admin.post("/api/users", account("member")).await;
+    let uri = format!("/api/users/{}/code", made["id"]);
+    let (status, made) = admin.post(&uri, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut new = json!({
+        "username": "member", "code": "wrong", "password": "a whole new password",
+    });
+    for _ in 0..5 {
+        admin.post("/api/password/reset", new.clone()).await;
+    }
+    new["code"] = made["code"].clone();
+    let (status, _) = admin.post("/api/password/reset", new.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    new["code"] = admin.post(&uri, json!({})).await.1["code"].clone();
+    let (status, _) = admin.post("/api/password/reset", new).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }

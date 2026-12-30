@@ -1,6 +1,7 @@
 import { confirmEmail, sendCode } from "@/app/actions"
 import { ActionButton } from "@/components/action-button"
-import { ActionForm, Field } from "@/components/action-form"
+import { ActionForm } from "@/components/action-form"
+import { CodeField } from "@/components/code-field"
 import type { Confirmation } from "@/lib/api"
 
 /** Asks for the emailed code, or offers to send one. */
@@ -25,15 +26,7 @@ export function ConfirmEmail({ email, code_sent }: Confirmation) {
         for 15 minutes.
       </p>
       <ActionForm action={confirmEmail} submitLabel="Confirm email">
-        <Field
-          label="Code"
-          name="code"
-          required
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          maxLength={8}
-          className="w-40 tracking-widest tabular-nums"
-        />
+        <CodeField />
       </ActionForm>
       <ActionButton
         action={sendCode}

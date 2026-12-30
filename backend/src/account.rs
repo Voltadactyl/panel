@@ -37,7 +37,7 @@ pub async fn set_profile(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn check_password(
+pub async fn check_password(
     state: &AppState,
     user: &CurrentUser,
     password: String,

@@ -206,6 +206,8 @@ export type Person = {
   email: string | null
   email_confirmed: boolean
   is_admin: boolean
+  /** Whether it also needs a code to log in. */
+  two_factor: boolean
 }
 
 export type Account = Person & { created_at: number }

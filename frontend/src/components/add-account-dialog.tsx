@@ -27,8 +27,8 @@ export function AddAccountDialog() {
         <DialogHeader>
           <DialogTitle className="text-lg font-bold">Add account</DialogTitle>
           <DialogDescription>
-            Every account can see which services are running and how busy the
-            server is.
+            Members see how busy the server is, and only the services you add
+            them to.
           </DialogDescription>
         </DialogHeader>
         <ActionForm

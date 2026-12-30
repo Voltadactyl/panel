@@ -3,7 +3,7 @@ import { redirect } from "next/navigation"
 import { cache } from "react"
 
 import { api, type Result, type SessionStatus } from "@/lib/api"
-import { SESSION_COOKIE } from "@/lib/session-cookie"
+import { SESSION_COOKIE, TICKET_COOKIE } from "@/lib/session-cookie"
 
 async function token() {
   return (await cookies()).get(SESSION_COOKIE)?.value
@@ -25,15 +25,29 @@ export const getSession = cache(async () =>
   api<SessionStatus>("/session", { token: await token() })
 )
 
-export async function saveSession(value: string) {
+async function saveCookie(name: string, value: string, seconds: number) {
   const https = (await headers()).get("x-forwarded-proto") === "https"
-  ;(await cookies()).set(SESSION_COOKIE, value, {
+  ;(await cookies()).set(name, value, {
     httpOnly: true,
     sameSite: "lax",
     secure: https,
     path: "/",
-    maxAge: 60 * 60 * 24 * 30,
+    maxAge: seconds,
   })
+}
+
+export async function saveSession(value: string) {
+  await saveCookie(SESSION_COOKIE, value, 60 * 60 * 24 * 30)
+  ;(await cookies()).delete(TICKET_COOKIE)
+}
+
+/** Remembers that the password was right, until the code is too. */
+export async function saveTicket(value: string) {
+  await saveCookie(TICKET_COOKIE, value, 60 * 10)
+}
+
+export async function readTicket() {
+  return (await cookies()).get(TICKET_COOKIE)?.value
 }
 
 export async function endSession() {

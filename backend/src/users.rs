@@ -18,6 +18,7 @@ use crate::{
 };
 
 const COLUMNS: &str = "id, username, first_name, last_name, email, email_confirmed, is_admin, \
+     EXISTS (SELECT 1 FROM two_factor WHERE user_id = users.id AND enabled) AS two_factor, \
      extract(epoch FROM created_at)::bigint AS created_at";
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -29,6 +30,7 @@ pub struct User {
     email: Option<String>,
     email_confirmed: bool,
     is_admin: bool,
+    two_factor: bool,
     /// Unix timestamp in seconds.
     created_at: i64,
 }
@@ -119,6 +121,15 @@ async fn insert(
     .fetch_one(db)
     .await
     .map_err(|error| ApiError::unique(error, "This username or email address is already used."))
+}
+
+/// The username of an account.
+pub async fn name(db: &PgPool, id: i64) -> Result<String, ApiError> {
+    sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(ApiError::NotFound("This account no longer exists."))
 }
 
 /// Makes other changes to accounts wait until this transaction ends.

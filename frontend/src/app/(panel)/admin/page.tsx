@@ -16,6 +16,7 @@ import { ActionForm, Field } from "@/components/action-form"
 import { AddAccountDialog } from "@/components/add-account-dialog"
 import { CaptchaSettings } from "@/components/captcha-settings"
 import { LoadError } from "@/components/load-error"
+import { LoginHelp } from "@/components/login-help"
 import { LogoForm } from "@/components/logo-form"
 import { RemoveButton } from "@/components/remove-button"
 import { Section } from "@/components/section"
@@ -119,10 +120,22 @@ function Accounts({
                 </span>
               )}
             </TableCell>
-            <TableCell>{account.is_admin ? "Admin" : "Member"}</TableCell>
+            <TableCell>
+              {account.is_admin ? "Admin" : "Member"}
+              {account.two_factor && (
+                <span className="block text-sm text-muted-foreground">
+                  Two-factor on
+                </span>
+              )}
+            </TableCell>
             <TableCell className="w-0 pr-0">
               {account.id !== currentId && (
                 <div className="flex flex-wrap items-center justify-end gap-1 sm:flex-nowrap">
+                  <LoginHelp
+                    id={account.id}
+                    username={account.username}
+                    twoFactor={account.two_factor}
+                  />
                   <ActionButton
                     action={setAdmin.bind(null, account.id, !account.is_admin)}
                     label={account.is_admin ? "Make member" : "Make admin"}

@@ -2,6 +2,7 @@
 
 import { refresh } from "next/cache"
 import { redirect } from "next/navigation"
+import { renderSVG } from "uqr"
 
 import {
   api,
@@ -11,7 +12,14 @@ import {
   type Result,
 } from "@/lib/api"
 import { toCron } from "@/lib/schedule"
-import { authedApi, endSession, saveSession, serverName } from "@/lib/session"
+import {
+  authedApi,
+  endSession,
+  readTicket,
+  saveSession,
+  saveTicket,
+  serverName,
+} from "@/lib/session"
 
 export type FormState = {
   error?: string
@@ -434,8 +442,15 @@ async function enter(
   form: FormData
 ): Promise<FormState> {
   const body = read(form)
-  const result = await api<{ token: string }>(path, { method: "POST", body })
+  const result = await api<{ token: string } | { ticket: string }>(path, {
+    method: "POST",
+    body,
+  })
   if (!result.ok) return failed(result.error, body)
+  if ("ticket" in result.data) {
+    await saveTicket(result.data.ticket)
+    redirect("/login/code")
+  }
   await saveSession(result.data.token)
   redirect(AFTER[path])
 }
@@ -644,4 +659,91 @@ export async function saveCaptcha(form: FormData): Promise<FormState> {
 export async function turnOffCaptcha(): Promise<FormState> {
   const body = { provider: null }
   return finish(await authedApi("/settings/captcha", { method: "PUT", body }))
+}
+
+export async function logInWithCode(form: FormData): Promise<FormState> {
+  const { code } = read(form)
+  const result = await api<{ token: string }>("/login/code", {
+    method: "POST",
+    body: { ticket: (await readTicket()) ?? "", code },
+  })
+  if (!result.ok) return failed(result.error)
+  await saveSession(result.data.token)
+  redirect("/")
+}
+
+/** Asks for an emailed code to choose a new password with. */
+export async function forgotPassword(form: FormData): Promise<FormState> {
+  const values = read(form)
+  const result = await api("/password/forgot", { method: "POST", body: values })
+  return result.ok ? { saved: true } : failed(result.error, values)
+}
+
+export async function resetPassword(form: FormData): Promise<FormState> {
+  const values = read(form)
+  const result = await api("/password/reset", {
+    method: "POST",
+    body: {
+      username: values.username,
+      code: values.code,
+      password: values.new_password,
+    },
+  })
+  if (!result.ok) return failed(result.error, values)
+  redirect("/login?changed")
+}
+
+/** Makes a code for someone who can't log in. */
+export async function makeResetCode(
+  id: number
+): Promise<{ error?: string; code?: string }> {
+  const result = await authedApi<{ code: string }>(
+    `/users/${Number(id)}/code`,
+    { method: "POST" }
+  )
+  return result.ok ? result.data : { error: result.error }
+}
+
+export async function turnOffTwoFactorOf(id: number): Promise<FormState> {
+  return finish(
+    await authedApi(`/users/${Number(id)}/two-factor`, { method: "DELETE" })
+  )
+}
+
+/** Makes a secret for someone's authenticator app, also as a picture to scan. */
+export async function startTwoFactor(
+  form: FormData
+): Promise<FormState & { secret?: string; qr?: string }> {
+  const result = await authedApi<{ secret: string; url: string }>(
+    "/account/two-factor",
+    { method: "POST", body: read(form) }
+  )
+  if (!result.ok) return failed(result.error)
+  const svg = renderSVG(result.data.url, { border: 4 })
+  return {
+    secret: result.data.secret,
+    qr: `data:image/svg+xml,${encodeURIComponent(svg)}`,
+  }
+}
+
+/** Returns recovery codes, which are only shown once. */
+export async function turnOnTwoFactor(
+  form: FormData
+): Promise<FormState & { codes?: string[] }> {
+  const result = await authedApi<{ codes: string[] }>("/account/two-factor", {
+    method: "PUT",
+    body: read(form),
+  })
+  if (!result.ok) return failed(result.error)
+  refresh()
+  return { saved: true, codes: result.data.codes }
+}
+
+export async function turnOffTwoFactor(form: FormData): Promise<FormState> {
+  return finish(
+    await authedApi("/account/two-factor", {
+      method: "DELETE",
+      body: read(form),
+    })
+  )
 }

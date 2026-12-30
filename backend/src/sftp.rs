@@ -3,19 +3,21 @@
 //! People log in with their panel account, and a username such as ben.12 for service 12.
 
 use std::{
+    collections::HashMap,
     env,
     error::Error,
+    net::IpAddr,
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use russh::{
     Channel, ChannelId, Disconnect, MethodKind, MethodSet,
     keys::{PrivateKey, decode_secret_key},
-    server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Session, run_stream},
+    server::{Auth, ChannelOpenHandle, Config, Handler, Msg, Response, Session, run_stream},
 };
 use tokio::{
     io::copy_bidirectional,
@@ -26,7 +28,7 @@ use tokio::{
 
 use crate::{
     AppState, activity::Log, auth::MAX_PASSWORD_BYTES, docker, members, secrets::Sealed, services,
-    tunnel,
+    tunnel, two_factor,
 };
 
 /// Serves SFTP until the panel stops. An empty address turns it off.
@@ -59,14 +61,14 @@ pub async fn serve_on(
     let slots = Arc::new(Semaphore::new(100));
     loop {
         let slot = slots.clone().acquire_owned().await?;
-        let Ok((socket, _)) = listener.accept().await else {
+        let Ok((socket, address)) = listener.accept().await else {
             sleep(Duration::from_secs(1)).await;
             continue;
         };
         let (state, config) = (state.clone(), config.clone());
         tokio::spawn(async move {
             let _slot = slot;
-            if let Err(error) = welcome(state, config, socket).await {
+            if let Err(error) = welcome(state, config, socket, address.ip()).await {
                 tracing::debug!(%error, "an SFTP connection ended");
             }
         });
@@ -77,12 +79,15 @@ async fn welcome(
     state: AppState,
     config: Arc<Config>,
     socket: TcpStream,
+    address: IpAddr,
 ) -> Result<(), russh::Error> {
     let is_in = Arc::new(AtomicBool::new(false));
     let visitor = Visitor {
         state,
         is_in: is_in.clone(),
+        address,
         login: None,
+        needs_code: None,
         channels: Vec::new(),
     };
     let too_late = sleep(Duration::from_secs(60));
@@ -150,11 +155,44 @@ impl Login {
 struct Visitor {
     state: AppState,
     is_in: Arc<AtomicBool>,
+    address: IpAddr,
     login: Option<Login>,
+    /// Someone who entered the right password, but still needs a code.
+    needs_code: Option<Login>,
     channels: Vec<Channel<Msg>>,
 }
 
+/// Where people recently entered a code, with their password at that time. Programs open several
+/// connections, and a code only works once.
+type Known = HashMap<(i64, IpAddr), (String, Instant)>;
+
+fn known() -> MutexGuard<'static, Known> {
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
+    let mut known = KNOWN.lock().unwrap_or_else(|error| error.into_inner());
+    known.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(4 * 60 * 60));
+    known
+}
+
+fn ask_for_code(password_was_right: bool) -> Auth {
+    Auth::Reject {
+        proceed_with_methods: Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
+        partial_success: password_was_right,
+    }
+}
+
 impl Visitor {
+    fn is_known(&self, login: &Login) -> bool {
+        known()
+            .get(&(login.user, self.address))
+            .is_some_and(|(password, _)| *password == login.password_hash)
+    }
+
+    fn let_in(&mut self, login: Login) -> Auth {
+        self.login = Some(login);
+        self.is_in.store(true, Ordering::Relaxed);
+        Auth::Accept
+    }
+
     async fn check(&self, user: &str, password: &str) -> Option<Login> {
         if password.len() > MAX_PASSWORD_BYTES {
             return None;
@@ -187,12 +225,48 @@ impl Handler for Visitor {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        self.login = self.check(user, password).await;
-        if self.login.is_none() {
+        let Some(login) = self.check(user, password).await else {
             return Ok(Auth::reject());
+        };
+        match two_factor::is_on(&self.state.db, login.user).await {
+            Ok(true) if !self.is_known(&login) => {
+                self.needs_code = Some(login);
+                Ok(ask_for_code(true))
+            }
+            Ok(_) => Ok(self.let_in(login)),
+            Err(_) => Ok(Auth::reject()),
         }
-        self.is_in.store(true, Ordering::Relaxed);
-        Ok(Auth::Accept)
+    }
+
+    /// Asks for the code of two-factor login, after the password.
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        _: &str,
+        _: &str,
+        response: Option<Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        let Some(login) = self.needs_code.clone() else {
+            return Ok(Auth::reject());
+        };
+        let Some(code) = response.and_then(|mut answers| answers.next()) else {
+            return Ok(Auth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![("Two-factor code: ".into(), true)].into(),
+            });
+        };
+        let code = String::from_utf8_lossy(&code);
+        if two_factor::check(&self.state, login.user, &code)
+            .await
+            .is_err()
+        {
+            return Ok(ask_for_code(false));
+        }
+        known().insert(
+            (login.user, self.address),
+            (login.password_hash.clone(), Instant::now()),
+        );
+        Ok(self.let_in(login))
     }
 
     async fn channel_open_session(
