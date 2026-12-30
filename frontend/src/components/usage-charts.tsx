@@ -196,7 +196,11 @@ function Plot({
         <span className="text-sm text-muted-foreground">
           {active === undefined ? (
             isCurrent ? (
-              "Now"
+              isLive ? (
+                "Now"
+              ) : (
+                "Latest"
+              )
             ) : (
               "Not running"
             )
