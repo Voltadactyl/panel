@@ -421,7 +421,15 @@ const HELPER_CAPABILITIES: [&str; 6] = [
     "SETUID",
 ];
 
-async fn build_helper(docker: &Docker) -> Result<(), Error> {
+/// Builds the helper image if a node doesn't have it yet.
+async fn prepare_helper(docker: &Docker) -> Result<(), Error> {
+    // Docker refuses to build the same image twice at once.
+    static BUILDING: Mutex<()> = Mutex::const_new(());
+    let _building = BUILDING.lock().await;
+    let options = None::<InspectImageOptions>;
+    if docker.inspect_image(HELPER_IMAGE, options).await.is_ok() {
+        return Ok(());
+    }
     let code = stream::iter([Ok(tar("Dockerfile", HELPER_DOCKERFILE.as_bytes()))]);
     build(docker, HELPER_IMAGE, "Dockerfile", code, |_| {}).await
 }
@@ -448,7 +456,7 @@ async fn start_helper(
 
     let options = None::<InspectImageOptions>;
     if docker.inspect_image(HELPER_IMAGE, options).await.is_err() {
-        build_helper(docker).await?;
+        prepare_helper(docker).await?;
     }
     let mounts = volumes.iter().map(|(name, target)| Mount {
         typ: Some(MountType::VOLUME),
@@ -552,7 +560,7 @@ async fn create_job(docker: &Docker, job: Job<'_>) -> Result<(), Error> {
         .is_err()
     {
         if job.image == HELPER_IMAGE {
-            build_helper(docker).await?;
+            prepare_helper(docker).await?;
         } else {
             pull(docker, job.image).await?;
         }
