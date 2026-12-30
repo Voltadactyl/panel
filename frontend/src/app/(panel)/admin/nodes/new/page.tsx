@@ -14,7 +14,7 @@ export default function NewNodePage() {
   return (
     <div className="max-w-xl">
       <Link
-        href="/nodes"
+        href="/admin/nodes"
         className="text-sm font-medium underline underline-offset-4"
       >
         Back to nodes

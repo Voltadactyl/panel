@@ -1,6 +1,6 @@
 import { Suspense } from "react"
 
-import { ServiceTabs } from "@/components/service-tabs"
+import { PageTabs } from "@/components/page-tabs"
 import { SiteHeader } from "@/components/site-header"
 import { getSession } from "@/lib/session"
 
@@ -37,7 +37,7 @@ async function Header() {
           }
         }
       />
-      {user?.is_admin && <ServiceTabs />}
+      {user?.is_admin && <PageTabs />}
     </>
   )
 }

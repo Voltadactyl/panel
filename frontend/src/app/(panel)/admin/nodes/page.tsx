@@ -65,7 +65,7 @@ async function Nodes() {
         </div>
         {isAdmin && (
           <Link
-            href="/nodes/new"
+            href="/admin/nodes/new"
             className={buttonVariants({ size: "lg", className: "px-4" })}
           >
             Add node
@@ -105,7 +105,7 @@ function NodeTable({ nodes, isAdmin }: { nodes: Node[]; isAdmin: boolean }) {
             <TableCell className="py-4 pl-0 whitespace-normal break-words">
               {isAdmin ? (
                 <Link
-                  href={`/nodes/${node.id}`}
+                  href={`/admin/nodes/${node.id}`}
                   className="font-semibold underline underline-offset-4"
                 >
                   {node.name}

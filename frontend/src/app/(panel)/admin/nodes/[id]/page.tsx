@@ -27,7 +27,7 @@ export default function NodePage({ params }: Props) {
   return (
     <>
       <Link
-        href="/nodes"
+        href="/admin/nodes"
         className="text-sm font-medium underline underline-offset-4"
       >
         Back to nodes

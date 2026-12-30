@@ -15,9 +15,8 @@ export const config = {
   matcher: [
     "/",
     "/services/:path*",
-    "/nodes/:path*",
     "/activity",
-    "/admin",
+    "/admin/:path*",
     "/settings",
     "/confirm",
   ],

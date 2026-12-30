@@ -103,7 +103,7 @@ They can add, start, stop and restart services, send commands, read logs, change
 
 ## Nodes
 
-Nodes are the servers your services run on. The panel's own server is the first one. To add another, open **Nodes**, choose **Add node** and follow the steps. The other server needs Docker and SSH, and the panel has to be able to reach its SSH port.
+Nodes are the servers your services run on. The panel's own server is the first one. To add another, open **Nodes** under **Admin**, choose **Add node** and follow the steps. The other server needs Docker and SSH, and the panel has to be able to reach its SSH port.
 
 - **Access:** the panel logs in with its own SSH key, which can only be used for forwarding connections, not for a shell. Access to Docker still means full control over that server. The key is stored unencrypted in the panel's database.
 - **Identity:** the panel remembers a server's identity when you add it, and refuses to connect if that changes.

@@ -2,10 +2,12 @@
 
 import {
   Clock01Icon,
+  CloudServerIcon,
   ComputerTerminal01Icon,
   DatabaseIcon,
   Folder01Icon,
   Globe02Icon,
+  SecurityCheckIcon,
   Settings02Icon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
@@ -16,7 +18,7 @@ import { Suspense, useEffect, useRef } from "react"
 import { Icon } from "@/components/icon"
 import { cn } from "@/lib/utils"
 
-const TABS = [
+const SERVICE_TABS = [
   { path: "", label: "Console", icon: ComputerTerminal01Icon },
   { path: "/files", label: "Files", icon: Folder01Icon },
   { path: "/network", label: "Network", icon: Globe02Icon },
@@ -26,8 +28,13 @@ const TABS = [
   { path: "/manage", label: "Manage", icon: Wrench01Icon },
 ]
 
-/** The parts of the open service, right below the main navigation. */
-export function ServiceTabs() {
+const ADMIN_TABS = [
+  { path: "", label: "General", icon: SecurityCheckIcon },
+  { path: "/nodes", label: "Nodes", icon: CloudServerIcon },
+]
+
+/** The parts of the open service or of the admin panel, right below the main navigation. */
+export function PageTabs() {
   return (
     // The path isn't known yet while pages with an id are prerendered.
     <Suspense>
@@ -38,7 +45,9 @@ export function ServiceTabs() {
 
 function Tabs() {
   const pathname = usePathname()
-  const base = /^\/services\/\d+/.exec(pathname)?.[0]
+  const service = /^\/services\/\d+/.exec(pathname)?.[0]
+  const base = service ?? /^\/admin(?=\/|$)/.exec(pathname)?.[0]
+  const tabs = service ? SERVICE_TABS : ADMIN_TABS
   const list = useRef<HTMLDivElement>(null)
 
   // They don't all fit on a phone.
@@ -51,16 +60,17 @@ function Tabs() {
   if (!base) return null
   return (
     <nav
-      aria-label="Service"
+      aria-label={service ? "Service" : "Admin"}
       className="border-b bg-white text-ink dark:bg-card dark:text-foreground"
     >
       <div
         ref={list}
         className="mx-auto flex max-w-5xl overflow-x-auto px-2 [scrollbar-width:none] sm:px-5"
       >
-        {TABS.map(({ path, label, icon }) => {
+        {tabs.map(({ path, label, icon }) => {
           const href = base + path
-          const current = pathname === href
+          const current =
+            pathname === href || (path && pathname.startsWith(`${href}/`))
           return (
             <Link
               key={path}

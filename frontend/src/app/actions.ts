@@ -431,7 +431,7 @@ export async function addNode(form: FormData): Promise<FormState> {
   const body = { ...values, port }
   const result = await authedApi("/nodes", { method: "POST", body })
   if (!result.ok) return failed(result.error, values)
-  redirect("/nodes")
+  redirect("/admin/nodes")
 }
 
 export async function removeNode(id: number): Promise<FormState> {

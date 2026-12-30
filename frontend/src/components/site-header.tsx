@@ -2,7 +2,6 @@
 
 import {
   Activity01Icon,
-  CloudServerIcon,
   DashboardSquare01Icon,
 } from "@hugeicons/core-free-icons"
 import Link from "next/link"
@@ -16,7 +15,6 @@ import { cn } from "@/lib/utils"
 
 const LINKS = [
   { href: "/", label: "Services", icon: DashboardSquare01Icon },
-  { href: "/nodes", label: "Nodes", icon: CloudServerIcon },
   {
     href: "/activity",
     label: "Activity",

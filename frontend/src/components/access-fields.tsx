@@ -89,7 +89,7 @@ export function AccessFields({
               {ports.length === 0 && "This node has no free ports. "}
               {chosen !== undefined && (
                 <Link
-                  href={`/nodes/${chosen}`}
+                  href={`/admin/nodes/${chosen}`}
                   className="font-medium underline underline-offset-4"
                 >
                   Add ports
