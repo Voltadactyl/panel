@@ -26,10 +26,13 @@ const PREFIX: &str = "v1.";
 /// What's encrypted to recognize the key.
 const CHECK: &str = "voltadactyl";
 /// Everything that's a [`Sealed`] in the database, by table and column.
-const COLUMNS: [(&str, &str); 9] = [
+const COLUMNS: [(&str, &str); 12] = [
     ("services", "env"),
     ("sources", "token"),
     ("databases", "password"),
+    ("domains", "token"),
+    ("registries", "password"),
+    ("stacks", "file"),
     ("buckets", "access_key"),
     ("buckets", "secret_key"),
     ("settings", "smtp_password"),

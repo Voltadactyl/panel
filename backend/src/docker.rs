@@ -9,7 +9,9 @@ use axum::body::Bytes;
 use bollard::container::LogOutput;
 use bollard::exec::{StartExecOptions, StartExecResults};
 use bollard::{
-    Docker, body_try_stream,
+    Docker,
+    auth::DockerCredentials,
+    body_try_stream,
     errors::Error,
     models::{
         BuildInfoAux, ContainerCreateBody, ContainerInspectResponse, ContainerStateStatusEnum,
@@ -22,13 +24,13 @@ use bollard::{
         ContainerArchiveInfoOptionsBuilder, CreateContainerOptionsBuilder,
         CreateImageOptionsBuilder, DownloadFromContainerOptionsBuilder, ExportImageOptions,
         ImportImageOptions, InspectContainerOptions, InspectImageOptions, InspectNetworkOptions,
-        KillContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
-        RemoveContainerOptionsBuilder, RemoveImageOptions, RemoveVolumeOptionsBuilder,
-        RenameContainerOptionsBuilder, StartContainerOptions, StatsOptions, StopContainerOptions,
-        UploadToContainerOptionsBuilder,
+        KillContainerOptionsBuilder, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
+        ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+        RemoveImageOptions, RemoveVolumeOptionsBuilder, RenameContainerOptionsBuilder,
+        StartContainerOptions, StatsOptions, StopContainerOptions, UploadToContainerOptionsBuilder,
     },
 };
-use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use futures_util::{Stream, StreamExt, TryStreamExt, future::join_all, stream};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, Join, join},
@@ -71,6 +73,8 @@ pub struct Spec {
     pub image: String,
     /// Whether the panel built the image, so that it can't be downloaded.
     pub is_built: bool,
+    /// How to download the image, if it's private.
+    pub login: Option<DockerCredentials>,
     pub port: i32,
     /// The ports in the container that get the public port, such as 80/tcp.
     pub open: Vec<String>,
@@ -158,7 +162,7 @@ pub async fn prepare(docker: &Docker, spec: Spec) -> Result<(), Error> {
     if inspect(docker, &container).await?.is_none() {
         let image = with_tag(&spec.image);
         if !spec.is_built {
-            pull(docker, &image).await?;
+            pull(docker, &image, spec.login.clone()).await?;
         }
         let volumes = spec
             .data
@@ -169,8 +173,100 @@ pub async fn prepare(docker: &Docker, spec: Spec) -> Result<(), Error> {
     Ok(())
 }
 
-/// Stops a container, if it exists and runs.
+/// One container of a service that has several.
+pub struct Part {
+    /// What it's called in the Compose file.
+    pub name: String,
+    pub container: String,
+    pub state: String,
+}
+
+/// The label with the name of what a container, volume or network of Docker Compose belongs to.
+fn group(project: &str) -> HashMap<String, Vec<String>> {
+    let label = format!("com.docker.compose.project={project}");
+    HashMap::from([("label".into(), vec![label])])
+}
+
+/// The containers that a Compose file made, in order.
+pub async fn parts(docker: &Docker, project: &str) -> Result<Vec<Part>, Error> {
+    let options = ListContainersOptionsBuilder::new()
+        .all(true)
+        .filters(&group(project))
+        .build();
+    let found = docker.list_containers(Some(options)).await?;
+    let mut parts: Vec<_> = found
+        .into_iter()
+        .filter_map(|container| {
+            Some(Part {
+                name: container.labels?.remove("com.docker.compose.service")?,
+                container: container.names?.first()?.trim_start_matches('/').into(),
+                state: container.state?.to_string(),
+            })
+        })
+        .collect();
+    parts.sort_by(|a, b| (&a.name, &a.container).cmp(&(&b.name, &b.container)));
+    Ok(parts)
+}
+
+/// The containers of a service besides its main one.
+async fn others(docker: &Docker, container: &str) -> Result<Vec<String>, Error> {
+    let parts = parts(docker, container).await?.into_iter();
+    let others = parts.map(|part| part.container);
+    Ok(others.filter(|name| name != container).collect())
+}
+
+/// The networks that the panel adds a service to.
+#[derive(Clone, Copy)]
+pub struct Shared<'a> {
+    /// What other services call it.
+    pub name: &'a str,
+    pub has_domain: bool,
+}
+
+/// Lets other services reach the main container of a Compose file, and Dokploy's proxy if it has
+/// a domain.
+pub async fn share(docker: &Docker, container: &str, shared: Shared<'_>) -> Result<(), Error> {
+    let options = None::<InspectContainerOptions>;
+    let found = docker.inspect_container(container, options).await?;
+    let mode = found.host_config.and_then(|config| config.network_mode);
+    if mode.is_some_and(|mode| mode == "host" || mode == "none" || mode.starts_with("container:")) {
+        return Ok(());
+    }
+    create_network(docker).await?;
+    let alias = EndpointSettings {
+        aliases: Some(vec![shared.name.into()]),
+        ..Default::default()
+    };
+    let networks = [(NETWORK, Some(alias))]
+        .into_iter()
+        .chain(shared.has_domain.then_some((PROXY_NETWORK, None)));
+    let joined = found
+        .network_settings
+        .and_then(|settings| settings.networks);
+    let joined = joined.unwrap_or_default();
+    for (network, endpoint_config) in networks {
+        if joined.contains_key(network) {
+            continue;
+        }
+        let connect = NetworkConnectRequest {
+            container: container.into(),
+            endpoint_config,
+        };
+        docker.connect_network(network, connect).await?;
+    }
+    Ok(())
+}
+
+/// Stops a service, if it exists and runs.
 pub async fn stop(docker: &Docker, container: &str) -> Result<(), Error> {
+    stop_one(docker, container).await?;
+    for other in others(docker, container).await? {
+        stop_one(docker, &other).await?;
+    }
+    Ok(())
+}
+
+async fn stop_one(docker: &Docker, container: &str) -> Result<(), Error> {
     let options = None::<InspectContainerOptions>;
     let found = match docker.inspect_container(container, options).await {
         Ok(found) => found,
@@ -231,8 +327,13 @@ pub async fn is_running(docker: &Docker, container: &str) -> Result<bool, Error>
     Ok(found.and_then(|found| found.state?.running) == Some(true))
 }
 
-/// Starts a container that was just stopped.
+/// Starts a service that was just stopped.
 pub async fn start_again(docker: &Docker, container: &str) -> Result<(), Error> {
+    for other in others(docker, container).await? {
+        docker
+            .start_container(&other, None::<StartContainerOptions>)
+            .await?;
+    }
     docker
         .start_container(container, None::<StartContainerOptions>)
         .await
@@ -276,6 +377,25 @@ fn volumes(container: &ContainerInspectResponse) -> Vec<(String, String)> {
         .filter(|mount| mount.typ.as_deref() == Some("volume"))
         .filter_map(|mount| Some((mount.name.clone()?, mount.destination.clone()?)))
         .collect()
+}
+
+/// The volumes of every container of a service. Those of the others start with their name.
+async fn all_volumes(docker: &Docker, container: &str) -> Result<Vec<(String, String)>, Error> {
+    let main = inspect(docker, container).await?;
+    let mut all = main.as_ref().map(volumes).unwrap_or_default();
+    for part in parts(docker, container).await? {
+        if part.container == container {
+            continue;
+        }
+        let options = None::<InspectContainerOptions>;
+        let found = docker.inspect_container(&part.container, options).await?;
+        for (name, folder) in volumes(&found) {
+            if !all.iter().any(|(known, _)| *known == name) {
+                all.push((name, format!("/{}{folder}", part.name)));
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Runs a service on an image that was just built, keeping its volumes.
@@ -383,7 +503,7 @@ pub async fn transfer(
         if spec.is_built {
             copy_image(from, to, &image).await?;
         } else {
-            pull(to, &image).await?;
+            pull(to, &image, spec.login.clone()).await?;
         }
         stop(from, &container).await?;
         // Otherwise someone could still change files that are already copied.
@@ -518,13 +638,11 @@ pub async fn run_with_files(
 
 /// The volumes with a service's files, with the most important one first.
 async fn file_volumes(docker: &Docker, container: &str) -> Result<Vec<(String, String)>, String> {
-    let found = inspect(docker, container)
-        .await
-        .map_err(|error| explain(&error))?;
-    let mut volumes = found
-        .as_ref()
-        .map(volumes)
-        .ok_or("Start this service once to get files.")?;
+    let explain = |error: Error| explain(&error);
+    if inspect(docker, container).await.map_err(explain)?.is_none() {
+        return Err("Start this service once to get files.".into());
+    }
+    let mut volumes = all_volumes(docker, container).await.map_err(explain)?;
     if volumes.is_empty() {
         return Err("This service doesn't keep any files.".into());
     }
@@ -553,7 +671,15 @@ async fn prepare_helper(docker: &Docker) -> Result<(), Error> {
         return Ok(());
     }
     let code = stream::iter([Ok(tar("Dockerfile", HELPER_DOCKERFILE.as_bytes()))]);
-    build(docker, HELPER_IMAGE, "Dockerfile", code, |_| {}).await
+    build(
+        docker,
+        HELPER_IMAGE,
+        "Dockerfile",
+        HashMap::new(),
+        code,
+        |_| {},
+    )
+    .await
 }
 
 async fn start_helper(
@@ -667,6 +793,53 @@ struct Job<'a> {
     is_heavy: bool,
 }
 
+/// The tool that runs Compose files.
+const COMPOSE_IMAGE: &str = "docker:29-cli";
+
+fn compose_job(container: &str) -> String {
+    format!("{container}-compose")
+}
+
+/// Runs a script with Docker Compose for a service, and returns what it printed. Fails with the
+/// part of that which says why.
+pub async fn compose(
+    docker: &Docker,
+    project: &str,
+    script: &str,
+    files: &[(&str, &str)],
+) -> Result<String, String> {
+    let socket = Mount {
+        typ: Some(MountType::BIND),
+        source: Some("/var/run/docker.sock".into()),
+        target: Some("/var/run/docker.sock".into()),
+        ..Default::default()
+    };
+    let job = Job {
+        name: &compose_job(project),
+        image: COMPOSE_IMAGE,
+        entrypoint: vec!["sh".into(), "-c".into()],
+        command: vec![script.into()],
+        env: vec![format!("PROJECT={project}")],
+        mounts: vec![socket],
+        has_network: false,
+        is_heavy: true,
+    };
+    let (code, text) = finish_job(docker, job, files).await?;
+    if code == Some(0) {
+        return Ok(text);
+    }
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let last = lines[lines.len().saturating_sub(3)..].join("\n");
+    Err(if last.is_empty() {
+        "Docker Compose stopped without saying why.".into()
+    } else {
+        last.chars().take(1000).collect()
+    })
+}
+
 fn volume(name: &str, target: String, read_only: bool) -> Mount {
     Mount {
         typ: Some(MountType::VOLUME),
@@ -691,7 +864,7 @@ async fn create_job(docker: &Docker, job: Job<'_>) -> Result<(), Error> {
         if job.image == HELPER_IMAGE {
             prepare_helper(docker).await?;
         } else {
-            pull(docker, job.image).await?;
+            pull(docker, job.image, None).await?;
         }
     }
     let body = ContainerCreateBody {
@@ -721,7 +894,7 @@ async fn create_job(docker: &Docker, job: Job<'_>) -> Result<(), Error> {
 
 /// Runs a job until it's done and returns what it printed. Fails with the last line of that.
 async fn run_job(docker: &Docker, job: Job<'_>) -> Result<String, String> {
-    let (code, text) = finish_job(docker, job, None).await?;
+    let (code, text) = finish_job(docker, job, &[]).await?;
     if code == Some(0) {
         return Ok(text);
     }
@@ -730,17 +903,17 @@ async fn run_job(docker: &Docker, job: Job<'_>) -> Result<String, String> {
     Err(last.chars().take(1000).collect())
 }
 
-/// Runs a job until it's done, after putting a file at a path in it. Returns its exit code and
+/// Runs a job until it's done, after putting files at their paths in it. Returns its exit code and
 /// what it printed.
 async fn finish_job(
     docker: &Docker,
     job: Job<'_>,
-    file: Option<(&str, &str)>,
+    files: &[(&str, &str)],
 ) -> Result<(Option<i64>, String), String> {
     let name = job.name.to_owned();
     let work = async {
         create_job(docker, job).await?;
-        if let Some((path, text)) = file {
+        for (path, text) in files {
             let options = UploadToContainerOptionsBuilder::new().path("/").build();
             let file = stream::iter([Ok(Bytes::from(tar(path, text.as_bytes())))]);
             docker
@@ -803,7 +976,7 @@ pub async fn install(
         has_network: true,
         is_heavy: true,
     };
-    finish_job(docker, job, Some((SCRIPT, &install.script))).await
+    finish_job(docker, job, &[(SCRIPT, &install.script)]).await
 }
 
 /// What an install has printed until now.
@@ -842,13 +1015,11 @@ async fn with_data(
     script: &str,
     read_only: bool,
 ) -> Result<String, String> {
-    let found = inspect(docker, container)
-        .await
-        .map_err(|error| explain(&error))?;
-    let volumes = found
-        .as_ref()
-        .map(volumes)
-        .ok_or("Start this service once, so that it has data.")?;
+    let explain = |error: Error| explain(&error);
+    if inspect(docker, container).await.map_err(explain)?.is_none() {
+        return Err("Start this service once, so that it has data.".into());
+    }
+    let volumes = all_volumes(docker, container).await.map_err(explain)?;
     if volumes.is_empty() {
         return Err("This service doesn't keep any data.".into());
     }
@@ -914,6 +1085,14 @@ pub async fn remove_backup(docker: &Docker, file: &str) -> Result<(), String> {
 
 /// Freezes a service, so that its files don't change. Returns whether it was running.
 pub async fn pause(docker: &Docker, container: &str) -> Result<bool, Error> {
+    let mut was_running = pause_one(docker, container).await?;
+    for other in others(docker, container).await? {
+        was_running |= pause_one(docker, &other).await?;
+    }
+    Ok(was_running)
+}
+
+async fn pause_one(docker: &Docker, container: &str) -> Result<bool, Error> {
     match docker.pause_container(container).await {
         Ok(()) => Ok(true),
         Err(error) if is_status(&error, 409) || is_status(&error, 404) => Ok(false),
@@ -928,6 +1107,14 @@ pub async fn pause(docker: &Docker, container: &str) -> Result<bool, Error> {
 }
 
 pub async fn unpause(docker: &Docker, container: &str) -> Result<(), Error> {
+    unpause_one(docker, container).await?;
+    for other in others(docker, container).await? {
+        unpause_one(docker, &other).await?;
+    }
+    Ok(())
+}
+
+async fn unpause_one(docker: &Docker, container: &str) -> Result<(), Error> {
     match docker.unpause_container(container).await {
         Err(Error::DockerResponseServerError { message, .. })
             if message.contains("is not paused") || message.contains("No such container") =>
@@ -1134,6 +1321,22 @@ pub async fn counters(docker: &Docker, container: &str) -> Option<Counters> {
     })
 }
 
+/// Like [`counters`], but adds up every container if the service has several.
+pub async fn counters_of(docker: &Docker, container: &str, has_parts: bool) -> Option<Counters> {
+    let mut sum = counters(docker, container).await?;
+    if has_parts {
+        let others = others(docker, container).await.ok()?;
+        let others = others.iter().map(|other| counters(docker, other));
+        for one in join_all(others).await.into_iter().flatten() {
+            sum.cpu_nanos += one.cpu_nanos;
+            sum.memory += one.memory;
+            sum.received += one.received;
+            sum.sent += one.sent;
+        }
+    }
+    Some(sum)
+}
+
 /// Runs a shell script in a running container and returns what it printed. Fails with the last
 /// line of that.
 pub async fn run(
@@ -1252,7 +1455,7 @@ async fn forward(chunks: impl Stream<Item = Result<Bytes, Error>>, pipe: Pipe) {
 }
 
 /// Fails if a container stops within a few seconds, with the last lines it wrote.
-async fn watch(docker: &Docker, container: &str) -> Result<(), Error> {
+pub async fn watch(docker: &Docker, container: &str) -> Result<(), Error> {
     for _ in 0..10 {
         sleep(Duration::from_millis(500)).await;
         let options = None::<InspectContainerOptions>;
@@ -1280,19 +1483,15 @@ async fn create(
     volumes: Vec<((String, String), bool)>,
     stays_stopped: bool,
 ) -> Result<(), Error> {
-    let network = NetworkCreateRequest {
-        name: NETWORK.into(),
-        driver: Some("bridge".into()),
-        ..Default::default()
-    };
-    allow(docker.create_network(network).await.map(drop), 409)?;
-
-    let mut labels = HashMap::from([(LABEL.to_owned(), spec.name.clone())]);
+    create_network(docker).await?;
+    let mut labels = service_labels(
+        &spec.container,
+        &spec.name,
+        spec.domain.as_deref(),
+        spec.port,
+    );
     if stays_stopped {
         labels.insert(STOPPED_LABEL.into(), "true".into());
-    }
-    if let Some(domain) = &spec.domain {
-        labels.extend(proxy_labels(&spec.container, domain, spec.port));
     }
     match &spec.stop {
         Some(Stop::Command(command)) => labels.insert(STOP_LABEL.into(), command.clone()),
@@ -1400,6 +1599,29 @@ async fn create(
     Ok(())
 }
 
+async fn create_network(docker: &Docker) -> Result<(), Error> {
+    let network = NetworkCreateRequest {
+        name: NETWORK.into(),
+        driver: Some("bridge".into()),
+        ..Default::default()
+    };
+    allow(docker.create_network(network).await.map(drop), 409)
+}
+
+/// Marks a container as the panel's, and tells the proxy about its domain.
+pub fn service_labels(
+    container: &str,
+    name: &str,
+    domain: Option<&str>,
+    port: i32,
+) -> HashMap<String, String> {
+    let mut labels = HashMap::from([(LABEL.to_owned(), name.to_owned())]);
+    if let Some(domain) = domain {
+        labels.extend(proxy_labels(container, domain, port));
+    }
+    labels
+}
+
 /// Tells Dokploy's proxy to send a domain to this container, with a Let's Encrypt certificate.
 fn proxy_labels(id: &str, domain: &str, port: i32) -> HashMap<String, String> {
     let rule = format!("Host(`{domain}`)");
@@ -1452,10 +1674,14 @@ fn with_tag(image: &str) -> String {
 }
 
 /// Downloads the newest version of an image, or settles for the one already here.
-pub async fn pull(docker: &Docker, image: &str) -> Result<(), Error> {
+pub async fn pull(
+    docker: &Docker,
+    image: &str,
+    login: Option<DockerCredentials>,
+) -> Result<(), Error> {
     let options = CreateImageOptionsBuilder::new().from_image(image).build();
     let pulled = docker
-        .create_image(Some(options), None, None)
+        .create_image(Some(options), None, login)
         .try_for_each(|_| async { Ok(()) })
         .await;
     match pulled {
@@ -1476,6 +1702,7 @@ pub async fn build(
     docker: &Docker,
     image: &str,
     dockerfile: &str,
+    logins: HashMap<String, DockerCredentials>,
     code: impl Stream<Item = io::Result<Vec<u8>>> + Send + 'static,
     mut report: impl FnMut(&str),
 ) -> Result<(), Error> {
@@ -1487,7 +1714,9 @@ pub async fn build(
         .session(&image.replace(':', "-"))
         .build();
     let code = body_try_stream(code.map_ok(Into::into));
-    let mut progress = docker.build_image(options, None, Some(code)).boxed();
+    let mut progress = docker
+        .build_image(options, Some(logins), Some(code))
+        .boxed();
     let mut started = HashSet::new();
     while let Some(info) = progress.next().await {
         let info = info?;
@@ -1508,6 +1737,17 @@ pub async fn build(
     Ok(())
 }
 
+pub async fn has_image(docker: &Docker, image: &str) -> Result<bool, Error> {
+    match docker
+        .inspect_image(image, None::<InspectImageOptions>)
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(error) if is_status(&error, 404) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Deletes an image that the panel built. It only takes up space, so failing is fine.
 pub async fn remove_image(docker: &Docker, image: &str) {
     let removed = docker
@@ -1526,6 +1766,10 @@ async fn remove_container(docker: &Docker, container: &str) -> Result<(), Error>
 
 /// Deletes the service's container and all of its data.
 pub async fn remove(docker: &Docker, container: &str) -> Result<(), Error> {
+    remove_container(docker, &compose_job(container)).await?;
+    for other in others(docker, container).await? {
+        remove_container(docker, &other).await?;
+    }
     let found = inspect(docker, container).await?;
     // It also uses the volumes.
     remove_container(docker, &helper(container)).await?;
@@ -1538,6 +1782,28 @@ pub async fn remove(docker: &Docker, container: &str) -> Result<(), Error> {
     for volume in names.chain([container.to_owned()]) {
         let options = RemoveVolumeOptionsBuilder::new().build();
         allow(docker.remove_volume(&volume, Some(options)).await, 404)?;
+    }
+    remove_group(docker, container).await
+}
+
+/// Deletes the volumes and networks that Docker Compose made for a service.
+async fn remove_group(docker: &Docker, project: &str) -> Result<(), Error> {
+    let options = ListVolumesOptionsBuilder::new()
+        .filters(&group(project))
+        .build();
+    let found = docker.list_volumes(Some(options)).await?;
+    for volume in found.volumes.unwrap_or_default() {
+        let options = RemoveVolumeOptionsBuilder::new().build();
+        let removed = docker.remove_volume(&volume.name, Some(options)).await;
+        allow(removed, 404)?;
+    }
+    let options = ListNetworksOptionsBuilder::new()
+        .filters(&group(project))
+        .build();
+    for network in docker.list_networks(Some(options)).await? {
+        if let Some(id) = network.id {
+            allow(docker.remove_network(&id).await, 404)?;
+        }
     }
     Ok(())
 }

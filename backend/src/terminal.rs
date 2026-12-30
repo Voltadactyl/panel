@@ -100,6 +100,8 @@ struct Size {
 #[derive(Deserialize)]
 struct Hello {
     ticket: String,
+    /// One of the containers of a Compose file, instead of the main one.
+    part: Option<String>,
     /// The size of the terminal, or nothing to only follow the output of the service itself.
     #[serde(flatten)]
     size: Option<Size>,
@@ -124,10 +126,18 @@ async fn run(state: &AppState, mut socket: WebSocket) -> Result<(), String> {
     };
     let hello: Hello = serde_json::from_str(&hello).map_err(|error| error.to_string())?;
     let ticket = state.tickets.redeem(&hello.ticket).ok_or("bad ticket")?;
-    let (docker, container) = services::locate(state, ticket.service_id)
+    let (docker, mut container) = services::locate(state, ticket.service_id)
         .await
         .map_err(|_| "the service can't be reached")?;
     let docker = &docker;
+    if let Some(name) = hello.part {
+        // Only looks at containers that belong to this service.
+        let parts = docker::parts(docker, &container)
+            .await
+            .map_err(|error| docker::explain(&error))?;
+        let part = parts.into_iter().find(|part| part.name == name);
+        container = part.ok_or("no such container")?.container;
+    }
     let Some(size) = hello.size else {
         return follow(state, docker, &container, &ticket, socket).await;
     };

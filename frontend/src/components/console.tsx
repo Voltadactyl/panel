@@ -19,17 +19,24 @@ const VIEWS = [
 export function Console({
   id,
   name,
+  parts = [],
   isGame,
   isRunning,
 }: {
   id: number
   name: string
+  /** The containers of a Compose file, with the main one first. */
+  parts?: { name: string; state: string }[]
   isGame: boolean
   isRunning: boolean
 }) {
   const [view, setView] = useState<"output" | "shell">("output")
   /** Stays open while you look at the output, and only starts once you want it. */
   const [hasShell, setHasShell] = useState(false)
+  const [part, setPart] = useState(parts[0]?.name)
+  const isPartRunning =
+    isRunning ||
+    parts.some(({ name, state }) => name === part && state === "running")
   const [extra, setExtra] = useState<{ text: string }>()
   const [command, setCommand] = useState("")
   const [error, setError] = useState<string>()
@@ -89,16 +96,35 @@ export function Console({
               {label}
             </button>
           ))}
+          {parts.length > 1 && (
+            <select
+              aria-label="Container"
+              value={part}
+              onChange={({ target }) => setPart(target.value)}
+              className="my-1.5 ml-auto max-w-1/2 rounded-md bg-ink px-2 text-sm text-bone outline-none focus-visible:ring-3 focus-visible:ring-bone"
+            >
+              {parts.map(({ name }) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+          )}
         </div>
         <div className={cn(view !== "output" && "hidden")}>
-          <Terminal id={id} name={name} follows extra={extra} />
+          <Terminal
+            key={part}
+            id={id}
+            name={part ?? name}
+            part={part}
+            follows
+            extra={extra}
+          />
         </div>
-        {hasShell && isRunning && (
+        {hasShell && isPartRunning && (
           <div className={cn(view !== "shell" && "hidden")}>
-            <Terminal id={id} name={name} />
+            <Terminal key={part} id={id} name={part ?? name} part={part} />
           </div>
         )}
-        {view === "shell" && !isRunning && (
+        {view === "shell" && !isPartRunning && (
           <p className="flex h-104 items-center justify-center p-4 text-bone/70">
             Start the service to open a shell in it.
           </p>

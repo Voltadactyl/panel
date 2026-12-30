@@ -8,6 +8,7 @@ mod backups;
 mod branding;
 mod buckets;
 mod captcha;
+mod compose;
 mod databases;
 mod disk;
 mod dns;
@@ -24,6 +25,8 @@ mod nodes;
 mod password_reset;
 mod players;
 mod properties;
+mod recipes;
+mod registries;
 mod schedules;
 mod secrets;
 mod server;
@@ -256,6 +259,11 @@ pub fn router(state: AppState) -> Router {
             "/api/services/{id}/address",
             get(dns::show_address).put(dns::set_address),
         )
+        .route(
+            "/api/registries",
+            get(registries::list).post(registries::create),
+        )
+        .route("/api/registries/{id}", delete(registries::remove))
         .route("/api/buckets", get(buckets::list).post(buckets::create))
         .route("/api/buckets/{id}", delete(buckets::remove))
         .route("/api/nodes/{id}/bucket", put(buckets::choose))
@@ -289,6 +297,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/services/{id}/settings", put(services::set_settings))
         .route("/api/services/{id}/source", put(services::set_source))
         .route("/api/services/{id}/deploy", post(services::deploy))
+        .route(
+            "/api/services/{id}/deploys/{deploy}",
+            post(services::roll_back),
+        )
+        .route("/api/services/{id}/compose", put(services::set_compose))
         .route("/api/services/{id}/reinstall", post(services::reinstall))
         .route("/api/services/{id}/move", post(services::move_to))
         .route("/api/services/{id}/suspend", post(services::suspend))

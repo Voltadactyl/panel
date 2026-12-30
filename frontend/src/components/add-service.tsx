@@ -2,6 +2,7 @@
 
 import {
   ArrowDown01Icon,
+  ContainerIcon,
   DatabaseIcon,
   GameController03Icon,
   GithubIcon,
@@ -47,6 +48,13 @@ export function AddService({ templates }: { templates: Template[] }) {
       >
         <Icon icon={PackageIcon} />
         Add Docker image
+      </Link>
+      <Link
+        href="/services/new/compose"
+        className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
+      >
+        <Icon icon={ContainerIcon} />
+        Add Docker Compose
       </Link>
       <Link
         href="/services/new/github"

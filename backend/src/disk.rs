@@ -1,7 +1,12 @@
 //! Docker can't limit the disk space of a container on most servers, so the panel measures it
 //! and stops the services that use too much.
 
-use std::{collections::HashMap, io, path::Path, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    path::Path,
+    time::Duration,
+};
 
 use serde::Deserialize;
 use tokio::{
@@ -39,6 +44,7 @@ struct Container {
     state: Option<String>,
     size_rw: Option<i64>,
     mounts: Option<Vec<Mount>>,
+    labels: Option<HashMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -101,27 +107,40 @@ fn read(report: Report) -> HashMap<String, Usage> {
         .into_iter()
         .filter_map(|volume| Some((volume.name, size(volume.usage_data?.size))))
         .collect();
-    report
+    let containers = report
         .containers
         .or(report.container_usage.and_then(|usage| usage.items))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|container| {
-            let name = container.names?.first()?.trim_start_matches('/').to_owned();
-            let mounts = container.mounts.unwrap_or_default();
-            let used: u64 = mounts
-                .iter()
-                .filter_map(|mount| volumes.get(mount.name.as_ref()?))
-                .sum();
-            let usage = Usage {
-                bytes: used + size(container.size_rw.unwrap_or(0)),
-                is_running: container.state.as_deref() == Some("running"),
-            };
-            Some((name, usage))
-        })
-        .collect()
+        .unwrap_or_default();
+    let mut all: HashMap<String, Usage> = HashMap::new();
+    // Containers of one Compose file can share a volume.
+    let mut counted = HashSet::new();
+    for container in containers {
+        let labels = container.labels.unwrap_or_default();
+        let project = labels.get("com.docker.compose.project").cloned();
+        let Some(name) = container.names.and_then(|names| names.into_iter().next()) else {
+            continue;
+        };
+        let name = name.trim_start_matches('/').to_owned();
+        // The main container of a service has the name of the project.
+        let is_main = project.as_ref().is_none_or(|project| *project == name);
+        let is_running = container.state.as_deref() == Some("running");
+        let service = project.unwrap_or(name);
+        let mounts = container.mounts.unwrap_or_default();
+        let used: u64 = mounts
+            .iter()
+            .filter_map(|mount| mount.name.as_ref())
+            .filter(|volume| counted.insert((service.clone(), (*volume).clone())))
+            .filter_map(|volume| volumes.get(volume))
+            .sum();
+        let usage = all.entry(service).or_insert(Usage {
+            bytes: 0,
+            is_running: false,
+        });
+        usage.bytes += used + size(container.size_rw.unwrap_or(0));
+        usage.is_running |= is_main && is_running;
+    }
+    all
 }
-
 #[cfg(test)]
 mod tests {
     use super::read;
@@ -145,5 +164,18 @@ mod tests {
             assert_eq!(usage["b"].bytes, 0);
         }
         assert!(read(serde_json::from_str("{}").unwrap()).is_empty());
+    }
+
+    #[test]
+    fn the_containers_of_a_compose_file_count_together() {
+        let report = r#"{"Containers":[
+            {"Names":["/p-db-1"],"State":"running","SizeRw":1,"Mounts":[{"Name":"v"}],
+             "Labels":{"com.docker.compose.project":"p"}},
+            {"Names":["/p"],"State":"exited","SizeRw":2,"Mounts":[{"Name":"v"}],
+             "Labels":{"com.docker.compose.project":"p"}}],
+            "Volumes":[{"Name":"v","UsageData":{"Size":100}}]}"#;
+        let usage = read(serde_json::from_str(report).unwrap());
+        assert_eq!(usage["p"].bytes, 103);
+        assert!(!usage["p"].is_running);
     }
 }

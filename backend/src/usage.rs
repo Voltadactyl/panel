@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
 use crate::{
-    AppState,
+    AppState, compose,
     docker::{self, Counters},
     error::ApiError,
     services::{self, Running},
@@ -46,7 +46,11 @@ pub async fn measure(state: &AppState, before: &mut Before) -> Result<(), ApiErr
     let measured: Vec<_> = stream::iter(running)
         .map(async |service| {
             // One that doesn't answer shouldn't hold up the rest.
-            let counters = docker::counters(&service.docker, &service.container);
+            let counters = docker::counters_of(
+                &service.docker,
+                &service.container,
+                service.template == compose::TEMPLATE,
+            );
             let counters = timeout(Duration::from_secs(10), counters).await.ok()??;
             let at = Instant::now();
             let players = players(&service).await;

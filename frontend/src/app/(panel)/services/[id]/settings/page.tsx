@@ -88,6 +88,7 @@ async function ServiceSettings({ service }: { service: ServiceDetails }) {
           cpus={service.cpus}
           disk={service.disk_mb}
           diskUsed={service.disk_used}
+          onlyDisk={!!service.stack}
         />
       </ActionForm>
     </section>

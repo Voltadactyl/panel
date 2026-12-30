@@ -108,6 +108,8 @@ function readSource(values: Record<string, string>) {
     dockerfile: values.dockerfile ?? "",
     token: values.token_password ?? "",
     auto_deploy: values.auto_deploy === "on",
+    build_command: values.build_command ?? "",
+    start_command: values.start_command ?? "",
   }
 }
 
@@ -139,6 +141,38 @@ export async function saveProperties(
 
 export async function deployService(id: number): Promise<FormState> {
   return act(id, "deploy")
+}
+
+/** Runs an earlier version of a service's code again. */
+export async function rollBack(id: number, deploy: number): Promise<FormState> {
+  return act(id, `deploys/${Number(deploy)}`)
+}
+
+export async function saveCompose(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const values = read(form)
+  const port = values.port ? readPort(values.port) : undefined
+  if (port === null) return failed(BAD_PORT, values)
+  const body = { compose: values.compose, main: values.main, port }
+  const path = `/services/${Number(id)}/compose`
+  return finish(await authedApi(path, { method: "PUT", body }), values)
+}
+
+export async function addRegistry(form: FormData): Promise<FormState> {
+  const { token_password, ...values } = read(form)
+  const body = { ...values, password: token_password }
+  return finish(
+    await authedApi("/registries", { method: "POST", body }),
+    values
+  )
+}
+
+export async function removeRegistry(id: number): Promise<FormState> {
+  return finish(
+    await authedApi(`/registries/${Number(id)}`, { method: "DELETE" })
+  )
 }
 
 function readLimits(values: Record<string, string>) {

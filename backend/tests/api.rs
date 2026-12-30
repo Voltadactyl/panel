@@ -3406,3 +3406,278 @@ async fn games_from_eggs_can_be_run(db: PgPool) {
     assert_eq!(left, "config.json\neula.txt\ngame.sh\nserver.properties");
     remove(&admin, &uri).await;
 }
+
+/// Waits until the panel is done with a service.
+async fn settled(client: &Client, uri: &str) -> Value {
+    for _ in 0..300 {
+        let (_, service) = client.get(uri).await;
+        let status = service["status"].as_str().unwrap();
+        if ![
+            "building",
+            "starting",
+            "stopping",
+            "restoring",
+            "backing_up",
+        ]
+        .contains(&status)
+        {
+            return service;
+        }
+        sleep(Duration::from_millis(200)).await;
+    }
+    panic!("{uri} stays busy");
+}
+
+#[sqlx::test]
+async fn earlier_versions_can_run_again(db: PgPool) {
+    let repo = format!("site-{}", std::process::id());
+    push(&repo, &[("index.html", "one"), (".env", "secret")]);
+    let admin = Client::admin(db.clone()).await;
+    let new = json!({ "name": "site", "template": "github", "port": 8080,
+                      "source": { "repo": format!("voltadactyl-test/{repo}") } });
+    let (status, body) = admin.post("/api/services", new).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let uri = format!("/api/services/{}", body["id"]);
+    let service = deployed(&admin, &uri).await;
+    assert_eq!(service["status"], "running", "{service}");
+    assert_eq!(service["source"]["recipe"], "website");
+    let page = async |path: &str| {
+        let command = format!("wget -qO- http://127.0.0.1:8080/{path} 2>&1");
+        run_in(&db, &body["id"], &command).await
+    };
+    assert_eq!(page("").await, "one");
+    assert!(page(".env").await.contains("404"));
+    let deploys = service["deploys"].as_array().unwrap();
+    assert_eq!(deploys.len(), 1);
+    let first = format!("{uri}/deploys/{}", deploys[0]["id"]);
+    let (status, _) = admin.post(&first, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    push(&repo, &[("index.html", "two")]);
+    admin.post(&format!("{uri}/deploy"), json!({})).await;
+    let service = deployed(&admin, &uri).await;
+    assert_eq!(page("").await, "two");
+    assert_eq!(service["deploys"].as_array().unwrap().len(), 2);
+    assert_eq!(service["deploys"][0]["is_current"], true);
+
+    let (status, body) = admin.post(&first, json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let service = settled(&admin, &uri).await;
+    assert_eq!(service["source"]["commit"], deploys[0]["commit"]);
+    assert_eq!(service["source"]["error"], Value::Null);
+    assert_eq!(service["deploys"][1]["is_current"], true);
+    let (status, _) = admin.post(&format!("{uri}/deploys/999"), json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let images: Vec<String> = sqlx::query_scalar("SELECT image FROM deploys")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
+    for image in images {
+        assert_eq!(shell(&format!("docker images -q {image}")), "");
+    }
+}
+
+#[sqlx::test]
+async fn private_images_can_be_used(db: PgPool) {
+    let name = format!("voltadactyl-registry-{}", std::process::id());
+    let hash = "panel:$2y$05$g6KvQoUVXmLWn5zZ762/KezSzHjK0014rgD5j9AHwZdY3Vy7bDnvm";
+    shell(&format!(
+        "docker run -d --name {name} -p 127.0.0.1::5000 -e REGISTRY_AUTH=htpasswd \
+         -e REGISTRY_AUTH_HTPASSWD_REALM=test -e REGISTRY_AUTH_HTPASSWD_PATH=/users \
+         -e USERS='{hash}' --entrypoint sh registry:2 \
+         -c 'echo \"$USERS\" >/users; exec registry serve /etc/docker/registry/config.yml'"
+    ));
+    let host = shell(&format!("docker port {name} 5000"));
+    let image = format!("{host}/app:1");
+    shell(&format!(
+        "sleep 1; export DOCKER_CONFIG=$(mktemp -d); \
+         echo letmein | docker login {host} -u panel --password-stdin 2>/dev/null; \
+         docker pull -q valkey/valkey:9-alpine; docker tag valkey/valkey:9-alpine {image}; \
+         docker push -q {image}; docker rmi {image}; rm -r $DOCKER_CONFIG"
+    ));
+
+    let admin = Client::admin(db.clone()).await;
+    let new = json!({ "name": "app", "template": "custom", "image": image, "port": 6379 });
+    let (_, body) = admin.post("/api/services", new).await;
+    let uri = format!("/api/services/{}", body["id"]);
+    let service = settled(&admin, &uri).await;
+    assert_eq!(service["status"], "failed", "{service}");
+
+    let login = |password: &str| json!({ "host": host, "username": "panel", "password": password });
+    let (status, body) = admin.post("/api/registries", login("wrong")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = admin.post("/api/registries", login("letmein")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, list) = admin.get("/api/registries").await;
+    assert_eq!(list[0]["host"], host.as_str());
+    assert!(!list.to_string().contains("letmein"));
+    let saved: String = sqlx::query_scalar("SELECT password FROM registries")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!saved.contains("letmein"));
+
+    admin.post(&format!("{uri}/start"), json!({})).await;
+    let service = settled(&admin, &uri).await;
+    assert_eq!(service["status"], "running", "{service}");
+    remove(&admin, &uri).await;
+
+    // Docker Compose and builds use the same login.
+    shell(&format!("docker rmi {image}"));
+    let file = format!("services:\n  app:\n    image: {image}\n");
+    let new = json!({ "name": "stack", "template": "compose", "compose": file });
+    let (status, body) = admin.post("/api/services", new).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let uri = format!("/api/services/{}", body["id"]);
+    let service = settled(&admin, &uri).await;
+    assert_eq!(service["status"], "running", "{service}");
+    remove(&admin, &uri).await;
+    shell(&format!("docker rmi {image}"));
+    let repo = format!("private-{}", std::process::id());
+    push(&repo, &[("Dockerfile", &format!("FROM {image}\n"))]);
+    let new = json!({ "name": "built", "template": "github", "port": 6379,
+                      "source": { "repo": format!("voltadactyl-test/{repo}") } });
+    let (_, body) = admin.post("/api/services", new).await;
+    let uri = format!("/api/services/{}", body["id"]);
+    let service = deployed(&admin, &uri).await;
+    assert_eq!(service["status"], "running", "{service}");
+    remove(&admin, &uri).await;
+
+    let id = &list[0]["id"];
+    let status = admin.delete(&format!("/api/registries/{id}")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    shell(&format!("docker rm -fv {name}"));
+}
+
+#[sqlx::test]
+async fn compose_files_run_as_one_service(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    // Has the same name as a container in the file, which should find its own.
+    let decoy = json!({ "name": "db", "template": "custom", "image": "valkey/valkey:9-alpine",
+                        "port": 6379 });
+    let (_, decoy) = admin.post("/api/services", decoy).await;
+    let decoy = format!("/api/services/{}", decoy["id"]);
+    wait_until_ready(&admin, &decoy).await;
+
+    let file = "services:
+  web:
+    image: valkey/valkey:9-alpine
+    command: sh -c 'echo color is $$COLOR; exec sleep 1000'
+    environment: { COLOR: \"${COLOR:?}\" }
+    depends_on: { db: { condition: service_healthy } }
+    ports: ['6379']
+  db:
+    image: valkey/valkey:9-alpine
+    container_name: store
+    healthcheck: { test: valkey-cli ping, interval: 1s }
+    volumes: ['./data:/data']
+";
+    let new = |file: &str| {
+        json!({ "name": "shop", "template": "compose", "compose": file, "main": "web",
+                "variables": "COLOR=it's $blue \"x\" \\ y" })
+    };
+    for bad in ["nope", "services:\n  api: {image: x}\n"] {
+        let (status, _) = admin.post("/api/services", new(bad)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (status, body) = admin.post("/api/services", new(file)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].clone();
+    let uri = format!("/api/services/{id}");
+    let service = settled(&admin, &uri).await;
+    assert_eq!(service["status"], "running", "{service}");
+    let parts = &service["stack"]["parts"];
+    assert_eq!(
+        *parts,
+        json!([{ "name": "web", "state": "running" }, { "name": "db", "state": "running" }])
+    );
+    let (_, logs) = admin.get(&format!("{uri}/logs")).await;
+    assert_eq!(logs["text"], "color is it's $blue \"x\" \\ y\n");
+
+    let project = run_in(
+        &db,
+        &id,
+        "valkey-cli -h db set a 1; valkey-cli -h store get a",
+    )
+    .await;
+    assert_eq!(project.trim(), "OK\n1");
+    let (_, list) = admin.get(&decoy).await;
+    let theirs = run_in(
+        &db,
+        &list["id"],
+        "valkey-cli get a; valkey-cli -h shop ping 2>&1",
+    )
+    .await;
+    assert!(
+        theirs.starts_with('\n'),
+        "it used the wrong database: {theirs}"
+    );
+    assert!(
+        theirs.contains("Connection refused"),
+        "it can't find it: {theirs}"
+    );
+
+    // The files of every container are there, and so are they in backups.
+    let (_, files) = admin.get(&format!("{uri}/files?path=/db/data")).await;
+    assert!(files["entries"].is_array(), "{files}");
+    run_in(&db, &id, "valkey-cli -h db save").await;
+    let (status, body) = admin.post(&format!("{uri}/backups"), json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let backup = backed_up(&admin, &uri).await;
+    assert_eq!(backup["error"], Value::Null);
+    run_in(&db, &id, "valkey-cli -h db set a 2").await;
+    let restore = format!("{uri}/backups/{}/restore", backup["id"]);
+    assert_eq!(
+        admin.post(&restore, json!({})).await.0,
+        StatusCode::ACCEPTED
+    );
+    settled(&admin, &uri).await;
+    sleep(Duration::from_secs(1)).await;
+    let value = run_in(&db, &id, "valkey-cli -h db get a").await;
+    assert_eq!(value.trim(), "1");
+
+    let states = async || {
+        let (_, service) = admin.get(&uri).await;
+        let parts = service["stack"]["parts"].as_array().unwrap().iter();
+        parts
+            .map(|part| part["state"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    admin.post(&format!("{uri}/stop"), json!({})).await;
+    assert_eq!(states().await, ["exited", "exited"]);
+    admin.post(&format!("{uri}/start"), json!({})).await;
+    settled(&admin, &uri).await;
+    assert_eq!(states().await, ["running", "running"]);
+    // Compose makes the containers again, but the names have to stay right.
+    let changed =
+        file.replace("exec sleep 1000", "exec sleep 2000") + "    command: valkey-server\n";
+    let change = json!({ "compose": changed, "main": "web" });
+    let (status, body) = admin.put(&format!("{uri}/compose"), change).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let service = settled(&admin, &uri).await;
+    assert_eq!(service["stack"]["error"], Value::Null, "{service}");
+    let value = run_in(&db, &id, "valkey-cli -h db get a").await;
+    assert_eq!(value.trim(), "1");
+
+    // One that doesn't work is explained.
+    let broken = json!({ "compose": "services:\n  web:\n    image: valkey/valkey:9-alpine\n    command: sh -c 'echo oh no; exit 1'\n" });
+    admin.put(&format!("{uri}/compose"), broken).await;
+    let service = settled(&admin, &uri).await;
+    let error = service["stack"]["error"].to_string();
+    assert!(error.contains("oh no"), "{service}");
+
+    let container: String = sqlx::query_scalar("SELECT container FROM services WHERE id = $1")
+        .bind(id.as_i64())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    remove(&admin, &uri).await;
+    remove(&admin, &decoy).await;
+    for kind in ["ps -a", "volume ls", "network ls"] {
+        let filter =
+            format!("docker {kind} -q --filter label=com.docker.compose.project={container}");
+        assert_eq!(shell(&filter), "", "{kind}");
+    }
+}

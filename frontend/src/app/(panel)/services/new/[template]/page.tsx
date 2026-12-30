@@ -7,6 +7,7 @@ import { addService } from "@/app/actions"
 import { AccessFields } from "@/components/access-fields"
 import { ActionForm, Field } from "@/components/action-form"
 import {
+  ComposeFields,
   EulaField,
   GameFields,
   LimitFields,
@@ -41,8 +42,9 @@ async function Content({ params }: Props) {
   if (!allocations.ok) return <LoadError message={allocations.error} />
   const template = templates.data.find((template) => template.id === id)
   const isGitHub = id === "github"
+  const isCompose = id === "compose"
   const isEgg = id.startsWith("egg-")
-  if (!template && !isGitHub && id !== "custom") notFound()
+  if (!template && !isGitHub && !isCompose && id !== "custom") notFound()
 
   return (
     <div className="max-w-md">
@@ -55,7 +57,9 @@ async function Content({ params }: Props) {
       <h1 className="wordmark mt-4 mb-3 text-4xl">
         {isGitHub
           ? "Deploy from GitHub"
-          : `Add ${template?.name ?? "a Docker image"}`}
+          : isCompose
+            ? "Add Docker Compose"
+            : `Add ${template?.name ?? "a Docker image"}`}
       </h1>
       <p className="mb-8 text-muted-foreground">
         {template
@@ -65,8 +69,10 @@ async function Content({ params }: Props) {
               ? "Installs the game with its egg and runs it. This can take a while, because some games are large."
               : `Runs ${template.image}.`
           : isGitHub
-            ? "The panel builds the repository's Dockerfile and keeps it running."
-            : "The panel downloads the image and keeps it running."}
+            ? "The panel builds the repository, with or without a Dockerfile, and keeps it running."
+            : isCompose
+              ? "Runs an app that's made of several containers as one service."
+              : "The panel downloads the image and keeps it running."}
       </p>
       <ActionForm
         action={addService.bind(null, id)}
@@ -83,7 +89,14 @@ async function Content({ params }: Props) {
           hint="Other services on the same node use this name to connect. Lowercase letters, numbers and hyphens."
         />
         {isGitHub && <SourceFields />}
-        {!template && <CustomFields withImage={!isGitHub} />}
+        {isCompose ? (
+          <>
+            <ComposeFields />
+            <VariablesField />
+          </>
+        ) : (
+          !template && <CustomFields withImage={!isGitHub} />
+        )}
         <AccessFields
           withDomain={!template || template.kind === "app"}
           isGame={template?.kind === "game"}
@@ -92,7 +105,11 @@ async function Content({ params }: Props) {
           allocations={allocations.data}
         />
         {template?.settings && <GameFields settings={template.settings} />}
-        <LimitFields memory={template?.memory_mb} needsMemory={isEgg} />
+        <LimitFields
+          memory={template?.memory_mb}
+          needsMemory={isEgg}
+          onlyDisk={isCompose}
+        />
         {template?.eula && <EulaField url={template.eula} />}
       </ActionForm>
     </div>
@@ -117,6 +134,7 @@ function CustomFields({ withImage }: { withImage: boolean }) {
           autoComplete="off"
           autoCapitalize="none"
           placeholder="nginx:latest"
+          hint="For private images, first add a login under Admin, Registries."
         />
       )}
       <Field

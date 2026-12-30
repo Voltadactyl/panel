@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use bollard::{Docker, query_parameters::RestartContainerOptions};
+use bollard::{Docker, auth::DockerCredentials, query_parameters::RestartContainerOptions};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Row as _};
@@ -20,11 +20,13 @@ use crate::{
     activity::Log,
     addons, allocations,
     auth::{CurrentUser, random_hex},
-    backups, databases, disk, dns, docker, eggs,
+    backups, compose,
+    compose::Stack,
+    databases, disk, dns, docker, eggs,
     eggs::Egg,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
-    members, nodes, players, properties,
+    members, nodes, players, properties, registries,
     secrets::Sealed,
     templates::{self, Detail, Env},
 };
@@ -254,6 +256,7 @@ impl Row {
             container: self.container,
             name: self.name,
             is_built: self.built_image.is_some(),
+            login: None,
             image: self.built_image.unwrap_or(self.image),
             port: self.port,
             public_port: self.public_port,
@@ -282,6 +285,7 @@ impl Row {
             container: self.container,
             name: self.name,
             is_built: false,
+            login: None,
             image: self.image,
             port: self.port,
             public_port: None,
@@ -366,6 +370,10 @@ pub struct ServiceDetails {
     settings: Env,
     /// The repository it's built from, if any.
     source: Option<Source>,
+    /// The versions it can go back to, with the newest first.
+    deploys: Vec<Deploy>,
+    /// The Compose file it runs, if any.
+    stack: Option<StackView>,
     /// Why the panel can't look for new commits.
     check_error: Option<String>,
     /// Why moving it to another node failed.
@@ -392,6 +400,34 @@ pub struct ServiceDetails {
     extra_ports: Vec<i32>,
     /// What the egg's script printed, until the panel restarts.
     install_log: Option<String>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct Deploy {
+    id: i64,
+    repo: String,
+    commit: String,
+    message: String,
+    /// Unix timestamp in seconds.
+    created_at: i64,
+    /// Whether it's what runs now.
+    is_current: bool,
+}
+
+#[derive(Serialize)]
+pub struct StackView {
+    file: Option<String>,
+    main: String,
+    error: Option<String>,
+    log: String,
+    parts: Vec<PartView>,
+}
+
+#[derive(Serialize)]
+pub struct PartView {
+    name: String,
+    /// What Docker calls it, or "missing" if there's no container.
+    state: String,
 }
 
 async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
@@ -683,6 +719,19 @@ pub async fn show(
         source.log.clone_from(log);
         source.error = None;
     }
+    let deploys = sqlx::query_as(
+        "SELECT id, repo, commit, message, extract(epoch FROM created_at)::bigint AS created_at,
+                image = (SELECT image FROM sources s WHERE s.service_id = $1) AS is_current
+         FROM deploys WHERE service_id = $1 ORDER BY deploys.id DESC",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    let stack = if row.template == compose::TEMPLATE {
+        Some(show_stack(&state, &row).await?)
+    } else {
+        None
+    };
     let used_by = databases::used_by(&state, id).await?;
     let move_error = state.runtime.move_errors().get(&id).cloned();
     let check_error = state.runtime.check_errors().get(&id).cloned();
@@ -735,6 +784,8 @@ pub async fn show(
         variables,
         settings,
         source,
+        deploys,
+        stack,
         check_error,
         move_error,
         used_by,
@@ -748,6 +799,12 @@ pub async fn show(
         details.connection.clear();
         details.variables = None;
         details.source = None;
+        details.deploys.clear();
+        if let Some(stack) = &mut details.stack {
+            stack.file = None;
+            stack.error = None;
+            stack.log.clear();
+        }
         details.check_error = None;
         details.move_error = None;
         details.used_by.clear();
@@ -766,7 +823,7 @@ const GITHUB: &str = "github";
 
 /// Whether an admin chooses the variables, instead of a template.
 fn is_custom(template: &str) -> bool {
-    matches!(template, "custom" | GITHUB)
+    matches!(template, "custom" | GITHUB | compose::TEMPLATE)
 }
 
 fn game(template: &str) -> Option<&'static templates::Game> {
@@ -996,6 +1053,12 @@ pub struct NewService {
     /// What to build, for the template "github".
     #[serde(default)]
     source: NewRepo,
+    /// The file to run, for the template "compose".
+    #[serde(default)]
+    compose: String,
+    /// The container in it that gets the domain and public port.
+    #[serde(default)]
+    main: String,
 }
 
 impl NewService {
@@ -1040,6 +1103,10 @@ impl NewService {
             return Err(ApiError::Invalid(
                 "Enter an image such as nginx:latest, without spaces.",
             ));
+        }
+        if self.template == compose::TEMPLATE {
+            let found = compose::check(&self.compose, &self.main, self.port)?;
+            return Ok((found.image, found.port, read_variables(&self.variables)?));
         }
         if self.port == 0 {
             return Err(ApiError::Invalid("Enter a port from 1 to 65535."));
@@ -1102,6 +1169,15 @@ pub async fn create(
         new.template = eggs::TEMPLATE.into();
     }
     let (memory_mb, cpu_millis) = new.limits.check()?;
+    let stack = if new.template == compose::TEMPLATE {
+        if memory_mb.or(cpu_millis).is_some() {
+            return Err(LIMITS_IN_FILE);
+        }
+        let found = compose::check(&new.compose, &new.main, new.port)?;
+        Some((std::mem::take(&mut new.compose), found.main))
+    } else {
+        None
+    };
     let node = new.node_id.unwrap_or(state.nodes.local);
     let (public_port, domain) = new
         .access
@@ -1147,6 +1223,9 @@ pub async fn create(
     if let Some(source) = source {
         save_source(&mut transaction, id, source).await?;
     }
+    if let Some((file, main)) = stack {
+        save_stack(&mut transaction, id, file, &main).await?;
+    }
     transaction.commit().await?;
     log.on(id).write("Added service", &row.name).await;
     if can_have_address(&row) {
@@ -1161,10 +1240,12 @@ pub async fn create(
 
 async fn save_source(db: &mut PgConnection, id: i64, source: Repo) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO sources (service_id, repo, branch, dockerfile, token, auto_deploy)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        "INSERT INTO sources (service_id, repo, branch, dockerfile, token, auto_deploy,
+                              build_command, start_command)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (service_id) DO UPDATE
-         SET repo = $2, branch = $3, dockerfile = $4, token = $5, auto_deploy = $6",
+         SET repo = $2, branch = $3, dockerfile = $4, token = $5, auto_deploy = $6,
+             build_command = $7, start_command = $8",
     )
     .bind(id)
     .bind(source.repo)
@@ -1172,6 +1253,8 @@ async fn save_source(db: &mut PgConnection, id: i64, source: Repo) -> Result<(),
     .bind(source.dockerfile)
     .bind(source.token)
     .bind(source.auto_deploy)
+    .bind(source.build_command)
+    .bind(source.start_command)
     .execute(db)
     .await?;
     Ok(())
@@ -1179,7 +1262,8 @@ async fn save_source(db: &mut PgConnection, id: i64, source: Repo) -> Result<(),
 
 async fn find_source(state: &AppState, id: i64) -> Result<Repo, ApiError> {
     sqlx::query_as(
-        "SELECT repo, branch, dockerfile, token, auto_deploy FROM sources WHERE service_id = $1",
+        "SELECT repo, branch, dockerfile, token, auto_deploy, build_command, start_command
+         FROM sources WHERE service_id = $1",
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -1189,7 +1273,280 @@ async fn find_source(state: &AppState, id: i64) -> Result<Repo, ApiError> {
     ))
 }
 
-/// Builds the newest version of the code and runs it.
+/// A Compose file can have limits for each of its containers.
+const LIMITS_IN_FILE: ApiError =
+    ApiError::Invalid("Set memory and CPU limits in the Compose file itself.");
+
+async fn save_stack(
+    db: &mut PgConnection,
+    id: i64,
+    file: String,
+    main: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO stacks (service_id, file, main) VALUES ($1, $2, $3)
+         ON CONFLICT (service_id) DO UPDATE SET file = $2, main = $3",
+    )
+    .bind(id)
+    .bind(Sealed(file))
+    .bind(main)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn find_stack(state: &AppState, id: i64) -> Result<(Sealed, String), ApiError> {
+    sqlx::query_as("SELECT file, main FROM stacks WHERE service_id = $1")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(ApiError::NotFound("This service has no Compose file."))
+}
+
+async fn show_stack(state: &AppState, row: &Row) -> Result<StackView, ApiError> {
+    let (file, main) = find_stack(state, row.id).await?;
+    let (error, log): (Option<String>, String) =
+        sqlx::query_as("SELECT error, log FROM stacks WHERE service_id = $1")
+            .bind(row.id)
+            .fetch_one(&state.db)
+            .await?;
+    let running = state.runtime.builds().get(&row.id).cloned();
+    let found = match state.nodes.docker(row.node_id).await {
+        Ok(docker) => docker::parts(&docker, &row.container)
+            .await
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let missing = compose::names(&file)
+        .into_iter()
+        .filter(|name| !found.iter().any(|part| part.name == *name))
+        .map(|name| (name, "missing".to_owned()));
+    let parts = found
+        .iter()
+        .map(|part| (part.name.clone(), part.state.clone()));
+    let mut parts: Vec<_> = parts
+        .chain(missing)
+        .map(|(name, state)| PartView { name, state })
+        .collect();
+    parts.sort_by(|a, b| (a.name != main, &a.name).cmp(&(b.name != main, &b.name)));
+    Ok(StackView {
+        error: error.filter(|_| running.is_none()),
+        log: running.unwrap_or(log),
+        file: Some(file.0),
+        main,
+        parts,
+    })
+}
+
+/// Runs a service's Compose file, and saves how that went.
+async fn run_stack(
+    state: &AppState,
+    docker: &Docker,
+    row: &Row,
+    newest: bool,
+) -> Result<(), String> {
+    let id = row.id;
+    state.runtime.builds().insert(id, String::new());
+    let work = async {
+        let (file, main) = find_stack(state, id)
+            .await
+            .map_err(|_| "This service has no Compose file.".to_owned())?;
+        let labels =
+            docker::service_labels(&row.container, &row.name, row.domain.as_deref(), row.port);
+        let stack = Stack {
+            project: &row.container,
+            file: &file,
+            main: &main,
+            port: row.port,
+            public_port: row.public_port,
+            env: &row.env,
+            labels: labels.into_iter().collect(),
+        };
+        let shared = docker::Shared {
+            name: &row.name,
+            has_domain: row.domain.is_some(),
+        };
+        let logins = registries::config(state).await;
+        let report = |text: &str| state.runtime.report(id, text);
+        stack.run(docker, &logins, shared, newest, report).await
+    };
+    let result = work.await;
+    let log = state.runtime.builds().remove(&id).unwrap_or_default();
+    let saved = sqlx::query("UPDATE stacks SET error = $2, log = $3 WHERE service_id = $1")
+        .bind(id)
+        .bind(result.as_ref().err())
+        .bind(log)
+        .execute(&state.db)
+        .await;
+    if let Err(error) = saved {
+        tracing::error!(%error, id, "couldn't save how a Compose file went");
+    }
+    result
+}
+
+/// Changes the containers of a service to match its Compose file and settings.
+fn update_stack(state: &AppState, row: Row, newest: bool) -> Result<(), ApiError> {
+    let claim = state.runtime.claim(row.id, "starting")?;
+    let state = state.clone();
+    tokio::spawn(async move {
+        let Ok(docker) = state.nodes.docker(row.node_id).await else {
+            return claim.fail("The panel can't reach this node.".into());
+        };
+        if let Err(reason) = run_stack(&state, &docker, &row, newest).await {
+            tracing::warn!(reason, id = row.id, "couldn't run a Compose file");
+            // The page of the service shows it, also if its main container still runs.
+            if !docker::is_running(&docker, &row.container)
+                .await
+                .unwrap_or(false)
+            {
+                claim.fail(reason);
+            }
+        }
+    });
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct NewStack {
+    compose: String,
+    #[serde(default)]
+    main: String,
+    /// Where the main container listens. Found in the file if left out.
+    #[serde(default)]
+    port: u16,
+}
+
+/// Changes a service's Compose file, and runs it.
+pub async fn set_compose(
+    State(state): State<AppState>,
+    log: Log,
+    Path(id): Path<i64>,
+    Json(new): Json<NewStack>,
+) -> Result<StatusCode, ApiError> {
+    let row = find(&state, id).await?;
+    row.check_active()?;
+    find_stack(&state, id).await?;
+    let found = compose::check(&new.compose, &new.main, new.port)?;
+    state.nodes.docker(row.node_id).await?;
+    let claim = state.runtime.claim(id, "starting")?;
+    let mut transaction = state.db.begin().await?;
+    sqlx::query("UPDATE services SET image = $2, port = $3 WHERE id = $1")
+        .bind(id)
+        .bind(&found.image)
+        .bind(i32::from(found.port))
+        .execute(&mut *transaction)
+        .await?;
+    save_stack(&mut transaction, id, new.compose, &found.main).await?;
+    transaction.commit().await?;
+    drop(claim);
+    update_stack(&state, find(&state, id).await?, false)?;
+    log.write("Changed the Compose file of", &row.name).await;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Runs an earlier version of the code again, without building it.
+pub async fn roll_back(
+    State(state): State<AppState>,
+    log: Log,
+    Path((id, deploy)): Path<(i64, i64)>,
+) -> Result<StatusCode, ApiError> {
+    let mut row = find(&state, id).await?;
+    row.check_active()?;
+    let docker = state.nodes.docker(row.node_id).await?;
+    let claim = state.runtime.claim(id, "starting")?;
+    let found: Option<(String, String)> =
+        sqlx::query_as("SELECT image, commit FROM deploys WHERE id = $1 AND service_id = $2")
+            .bind(deploy)
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    let (image, commit) = found.ok_or(ApiError::NotFound("This version no longer exists."))?;
+    if row.built_image.as_ref() == Some(&image) {
+        return Err(ApiError::Conflict("This version already runs."));
+    }
+    if !docker::has_image(&docker, &image)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        forget_deploys(&state, id, &[image]).await;
+        return Err(ApiError::Conflict(
+            "The image of this version was deleted from the node, so it can't run anymore.",
+        ));
+    }
+    let short: String = commit.chars().take(7).collect();
+    log.write("Rolled back", &format!("{} to {short}", row.name))
+        .await;
+    row.built_image = Some(image);
+    tokio::spawn(async move {
+        let _claim = claim;
+        let result = docker::deploy(&docker, row.spec()).await;
+        let saved = match result {
+            Ok(()) => {
+                sqlx::query(
+                    "UPDATE sources SET commit = d.commit, message = d.message, image = d.image,
+                                        recipe = d.recipe, deployed_at = now(), error = NULL
+                     FROM deploys d WHERE d.id = $2 AND sources.service_id = $1",
+                )
+                .bind(id)
+                .bind(deploy)
+                .execute(&state.db)
+                .await
+            }
+            Err(error) => {
+                let reason = format!("Going back to {short} failed: {}", docker::explain(&error));
+                sqlx::query("UPDATE sources SET error = $2 WHERE service_id = $1")
+                    .bind(id)
+                    .bind(reason)
+                    .execute(&state.db)
+                    .await
+            }
+        };
+        if let Err(error) = saved {
+            tracing::error!(%error, id, "couldn't save a rollback");
+        }
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// How many versions a service can go back to, besides the one that runs.
+const KEPT_DEPLOYS: i64 = 5;
+
+async fn forget_deploys(state: &AppState, id: i64, images: &[String]) {
+    let forgotten = sqlx::query("DELETE FROM deploys WHERE service_id = $1 AND image = ANY($2)")
+        .bind(id)
+        .bind(images)
+        .execute(&state.db)
+        .await;
+    if let Err(error) = forgotten {
+        tracing::error!(%error, id, "couldn't forget old versions");
+    }
+}
+
+/// Deletes the images of versions that don't run now, except for the newest ones.
+async fn tidy_deploys(state: &AppState, docker: &Docker, id: i64, kept: i64) {
+    let old: Result<Vec<String>, _> = sqlx::query_scalar(
+        "SELECT image FROM deploys
+         WHERE service_id = $1 AND image IS DISTINCT FROM
+               (SELECT image FROM sources WHERE service_id = $1)
+         ORDER BY id DESC OFFSET $2",
+    )
+    .bind(id)
+    .bind(kept)
+    .fetch_all(&state.db)
+    .await;
+    match old {
+        Ok(old) => {
+            for image in &old {
+                docker::remove_image(docker, image).await;
+            }
+            forget_deploys(state, id, &old).await;
+        }
+        Err(error) => tracing::error!(%error, id, "couldn't load old versions"),
+    }
+}
+
+/// Builds the newest version of the code and runs it. For a Compose file, it gets the newest
+/// images.
 pub async fn deploy(
     State(state): State<AppState>,
     log: Log,
@@ -1197,6 +1554,13 @@ pub async fn deploy(
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     row.check_active()?;
+    if row.template == compose::TEMPLATE {
+        state.nodes.docker(row.node_id).await?;
+        let name = row.name.clone();
+        update_stack(&state, row, true)?;
+        log.write("Updated the images of", &name).await;
+        return Ok(StatusCode::ACCEPTED);
+    }
     find_source(&state, id).await?;
     state.nodes.docker(row.node_id).await?;
     deploy_in_background(&state, id)?;
@@ -1299,35 +1663,44 @@ async fn build_and_run(state: &AppState, id: i64, seen: &mut Option<String>) -> 
 
     let tag = random_hex(4).map_err(internal)?;
     let image = format!("{}:{tag}", row.container);
-    let files = code
-        .pack(&source.dockerfile)
-        .map_err(|error| error.to_string())?;
-    let build = docker::build(&docker, &image, &source.dockerfile, files, report);
+    let (dockerfile, recipe) = source.prepare(&code, &row.env)?;
+    if let Some(recipe) = &recipe {
+        report(&format!(
+            "> No Dockerfile, so the panel made one for: {recipe}\n"
+        ));
+    }
+    let files = code.pack(&dockerfile).map_err(|error| error.to_string())?;
+    let logins = registries::logins(state).await;
+    let build = docker::build(&docker, &image, &dockerfile, logins, files, report);
     timeout(Duration::from_secs(60 * 60), build)
         .await
         .map_err(|_| "The build took more than an hour, so it was stopped.")?
         .map_err(|error| docker::explain(&error))?;
 
     report("> Starting the new version\n");
-    let old_image = row.built_image.replace(image.clone());
+    row.built_image = Some(image.clone());
     if let Err(error) = docker::deploy(&docker, row.spec()).await {
         docker::remove_image(&docker, &image).await;
         return Err(docker::explain(&error));
     }
     sqlx::query(
-        "UPDATE sources SET commit = $2, message = $3, image = $4, deployed_at = now()
+        "WITH new AS (
+             INSERT INTO deploys (service_id, repo, commit, message, image, recipe)
+             VALUES ($1, $5, $2, $3, $4, $6)
+         )
+         UPDATE sources SET commit = $2, message = $3, image = $4, recipe = $6, deployed_at = now()
          WHERE service_id = $1",
     )
     .bind(id)
     .bind(commit)
     .bind(message)
     .bind(image)
+    .bind(source.repo)
+    .bind(recipe)
     .execute(&state.db)
     .await
     .map_err(|error| internal(error.into()))?;
-    if let Some(old_image) = old_image {
-        docker::remove_image(&docker, &old_image).await;
-    }
+    tidy_deploys(state, &docker, id, KEPT_DEPLOYS).await;
     Ok(())
 }
 
@@ -1347,7 +1720,8 @@ pub async fn deploy_new_commits(state: AppState) {
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let watched: Result<Vec<Watched>, _> = sqlx::query_as(
-            "SELECT service_id, name, node_id, seen, repo, branch, dockerfile, token, auto_deploy
+            "SELECT service_id, name, node_id, seen, repo, branch, dockerfile, token, auto_deploy,
+                    build_command, start_command
              FROM sources JOIN services ON services.id = service_id
              WHERE auto_deploy AND NOT suspended",
         )
@@ -1468,6 +1842,9 @@ fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
     if row.template == GITHUB && row.built_image.is_none() {
         return deploy_in_background(state, row.id);
     }
+    if row.template == compose::TEMPLATE {
+        return update_stack(state, row, false);
+    }
     let doing = match row.egg {
         Some(_) if !row.installed => "installing",
         _ => "starting",
@@ -1490,8 +1867,16 @@ fn start_in_background(state: &AppState, row: Row) -> Result<(), ApiError> {
 /// Starts a service. Games from eggs are installed first if they aren't yet.
 async fn launch(state: &AppState, docker: &Docker, row: Row) -> Result<(), String> {
     let explain = |error: bollard::errors::Error| docker::explain(&error);
+    if row.template == compose::TEMPLATE {
+        return run_stack(state, docker, &row, false).await;
+    }
+    let login = registries::login(state, &row.image).await;
     let Some(egg) = row.egg.clone() else {
-        return docker::start(docker, row.spec()).await.map_err(explain);
+        let spec = docker::Spec {
+            login,
+            ..row.spec()
+        };
+        return docker::start(docker, spec).await.map_err(explain);
     };
     if !row.installed {
         install(state, docker, &row, &egg).await?;
@@ -1504,9 +1889,11 @@ async fn launch(state: &AppState, docker: &Docker, row: Row) -> Result<(), Strin
                 "Something went wrong in the panel. Check its logs."
             })?;
     }
-    docker::prepare(docker, row.clone().spec())
-        .await
-        .map_err(explain)?;
+    let spec = docker::Spec {
+        login,
+        ..row.clone().spec()
+    };
+    docker::prepare(docker, spec).await.map_err(explain)?;
     configure(docker, &row).await?;
     docker::start_again(docker, &row.container)
         .await
@@ -1568,7 +1955,7 @@ async fn configure(docker: &Docker, row: &Row) -> Result<(), String> {
 }
 
 /// Runs a game from an egg with new settings. If that fails, it goes back to the old ones.
-async fn replace_egg(docker: &Docker, old: Row, new: Row) -> Result<(), String> {
+async fn replace_egg(state: &AppState, docker: &Docker, old: Row, new: Row) -> Result<(), String> {
     let explain = |error: bollard::errors::Error| docker::explain(&error);
     let container = &old.container;
     let found = docker::inspect(docker, container).await.map_err(explain)?;
@@ -1576,7 +1963,10 @@ async fn replace_egg(docker: &Docker, old: Row, new: Row) -> Result<(), String> 
         return Ok(());
     }
     if old.image != new.image {
-        docker::pull(docker, &new.image).await.map_err(explain)?;
+        let login = registries::login(state, &new.image).await;
+        docker::pull(docker, &new.image, login)
+            .await
+            .map_err(explain)?;
     }
     let was_running = docker::is_running(docker, container)
         .await
@@ -1679,6 +2069,11 @@ pub async fn move_to(
             "This service already runs on this node.",
         ));
     }
+    if row.template == compose::TEMPLATE {
+        return Err(ApiError::Conflict(
+            "Services from a Compose file can't move to another node yet.",
+        ));
+    }
     let from = state.nodes.docker(row.node_id).await?;
     let to = state.nodes.docker(new.node_id).await?;
     let access = Access {
@@ -1733,11 +2128,20 @@ pub async fn move_to(
                 "The port or node was changed in the meantime.".to_owned()
             })
         };
+        let login = registries::login(&state, &row.image).await;
         let moved = if row.egg.is_some() {
-            move_egg(&from, &to, old, row.clone(), save).await
+            move_egg(&from, &to, old, row.clone(), login, save).await
         } else {
-            docker::transfer(&from, &to, row.clone().spec(), save).await
+            let spec = docker::Spec {
+                login,
+                ..row.clone().spec()
+            };
+            docker::transfer(&from, &to, spec, save).await
         };
+        if moved.is_ok() {
+            // Only the version that runs moved along.
+            tidy_deploys(&state, &from, id, 0).await;
+        }
         if let Err(reason) = moved {
             tracing::warn!(reason, id, "couldn't move a service");
             state.runtime.move_errors().insert(id, reason);
@@ -1752,6 +2156,7 @@ async fn move_egg(
     to: &Docker,
     old: Row,
     new: Row,
+    login: Option<DockerCredentials>,
     save: impl Future<Output = Result<(), String>>,
 ) -> Result<(), String> {
     let explain = |error: bollard::errors::Error| docker::explain(&error);
@@ -1764,7 +2169,11 @@ async fn move_egg(
     docker::stop(from, container).await.map_err(explain)?;
     let work = async {
         configure(from, &new).await?;
-        docker::transfer(from, to, new.spec(), save).await
+        let spec = docker::Spec {
+            login,
+            ..new.spec()
+        };
+        docker::transfer(from, to, spec, save).await
     };
     let result = work.await;
     let docker = match &result {
@@ -1874,6 +2283,9 @@ pub async fn set_settings(
 ) -> Result<StatusCode, ApiError> {
     let row = find(&state, id).await?;
     let (memory_mb, cpu_millis) = new.limits.check()?;
+    if row.template == compose::TEMPLATE && memory_mb.or(cpu_millis).is_some() {
+        return Err(LIMITS_IN_FILE);
+    }
     let mut env = match &new.variables {
         Some(text) if is_custom(&row.template) => read_variables(text)?,
         _ => row.env.0.clone(),
@@ -1929,7 +2341,7 @@ async fn change(
     let claim = state.runtime.claim(id, "starting")?;
     // A task of its own, so that a closed browser tab can't stop it halfway.
     let work = async move {
-        let _claim = claim;
+        let claim = claim;
         let mut row = find(&state, id).await?;
         let docker = state.nodes.docker(row.node_id).await?;
         let old = row.clone();
@@ -1952,9 +2364,22 @@ async fn change(
         .execute(&mut *transaction)
         .await
         .map_err(taken)?;
+        if row.template == compose::TEMPLATE {
+            transaction.commit().await?;
+            let is_running = docker::is_running(&docker, &row.container)
+                .await
+                .map_err(ApiError::internal)?;
+            drop(claim);
+            // One that's stopped gets the changes when it starts.
+            return if is_running {
+                update_stack(&state, row, false)
+            } else {
+                Ok(())
+            };
+        }
         // Only saved once the new container runs, because a failure brings back the old one.
         if row.egg.is_some() {
-            replace_egg(&docker, old, row)
+            replace_egg(&state, &docker, old, row)
                 .await
                 .map_err(ApiError::Docker)?;
             transaction.commit().await?;
@@ -1995,6 +2420,17 @@ pub async fn restart(
     let row = find(&state, id).await?;
     row.check_active()?;
     let docker = state.nodes.docker(row.node_id).await?;
+    if row.template == compose::TEMPLATE {
+        {
+            let _claim = state.runtime.claim(id, "stopping")?;
+            docker::stop(&docker, &row.container)
+                .await
+                .map_err(ApiError::internal)?;
+        }
+        log.write("Restarted service", &row.name).await;
+        update_stack(&state, row, false)?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let _claim = state.runtime.claim(id, "starting")?;
     if row.egg.is_some() {
         let name = row.name.clone();
@@ -2030,6 +2466,7 @@ pub async fn remove(
         .await
         .map_err(ApiError::internal)?;
     if let Some(image) = &row.built_image {
+        tidy_deploys(&state, &docker, id, 0).await;
         docker::remove_image(&docker, image).await;
     }
     sqlx::query("DELETE FROM services WHERE id = $1")

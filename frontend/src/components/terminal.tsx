@@ -19,11 +19,14 @@ const THEME = {
 export function Terminal({
   id,
   name,
+  part,
   follows = false,
   extra,
 }: {
   id: number
   name: string
+  /** One of the containers of a Compose file, instead of the main one. */
+  part?: string
   /** Only shows the output of the service. */
   follows?: boolean
   /** Something to add to the output. Each new object is added once. */
@@ -74,7 +77,13 @@ export function Terminal({
       }
 
       socket.onopen = () => {
-        send(JSON.stringify({ ticket: access.ticket, ...(!follows && size()) }))
+        send(
+          JSON.stringify({
+            ticket: access.ticket,
+            part,
+            ...(!follows && size()),
+          })
+        )
         if (!follows) terminal.focus()
       }
       socket.onmessage = ({ data }) => terminal.write(new Uint8Array(data))
@@ -111,7 +120,7 @@ export function Terminal({
       cancelled = true
       close()
     }
-  }, [id, attempt, follows])
+  }, [id, part, attempt, follows])
 
   useEffect(() => {
     if (extra) current.current?.write(extra.text)

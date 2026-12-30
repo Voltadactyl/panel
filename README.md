@@ -58,7 +58,10 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **Game servers:** Minecraft, Terraria and Factorio need a public port, which you add on the node's page first.
 - **Eggs:** import games from Pterodactyl or Pelican under **Admin**, **Eggs**, with a link or a file. They then show up next to the other game servers. An egg runs its own script and Docker image, so only import ones you trust. The panel can't change XML config files for you yet.
 - **Minecraft networks:** add Velocity, BungeeCord or Waterfall and enter the names of the servers behind it. On those servers, choose to let players join through a proxy. They then trust the proxy and have no public port.
-- **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token.
+- **From GitHub:** the panel builds a repository and deploys new commits within about a minute of a push. Without a Dockerfile, it finds out by itself how to run Node.js, Python, PHP, Ruby, Go, Rust and plain websites. If a build fails, the version from before keeps running. Private repositories need an access token.
+- **Go back:** the service's page lists its last versions, and can run an earlier one again without building it. That only changes the code, not the data.
+- **Docker Compose:** run an app made of several containers as one service. Paste the file, and choose which container gets the domain and public port. Folders such as `./data` become volumes. It can't use other files next to the Compose file or build images, and can't move to another node yet.
+- **Private images:** log in to Docker Hub, GitHub or your own registry under **Admin**, **Registries**.
 - **Console:** shows a service's output live, and can switch to a shell inside its container. Game servers also have a box to send commands.
 - **Files:** browse, edit, upload and download a service's files, also while it's stopped. You can also zip and unpack them, search names and text, and download a file straight from a link. For large uploads, turn on SFTP (see [Deploy on Dokploy](#deploy-on-dokploy)) and use the address on the service's **Files** page with your panel password. With two-factor login on, set your program to ask for the password (in FileZilla, the logon type **Interactive**), so that it can ask for a code too. The first time, the panel builds a small helper image for this on the node.
 - **Software:** change a Minecraft server's type and version, and install plugins, mods and modpacks from Modrinth, Hangar and SpigotMC. Modpacks come from Modrinth and change the server's type and version, so back up first.
@@ -101,6 +104,8 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 | `GET /api/services/{id}` | Shows one, including its passwords |
 | `POST /api/services` | Adds one, such as `{"name": "cache", "template": "valkey", "memory_mb": 256}` |
 | `POST /api/services/{id}/start` | Also `stop`, `restart`, `suspend`, `unsuspend`, `reinstall` and `deploy` |
+| `POST /api/services/{id}/deploys/{deploy}` | Goes back to an earlier version. The service's `deploys` lists them. |
+| `PUT /api/services/{id}/compose` | Changes its Compose file and runs it, such as `{"compose": "services: ...", "main": "web"}` |
 | `POST /api/services/{id}/command` | Sends a command to a game server, such as `{"command": "list"}` |
 | `PUT /api/services/{id}/address` | Sets the name of a game server, such as `{"address": "smp.example.com"}`. `GET` shows its DNS records. |
 | `GET /api/services/{id}/usage?range=day` | Shows what it used in the last `hour`, `day`, `week` or `month` |

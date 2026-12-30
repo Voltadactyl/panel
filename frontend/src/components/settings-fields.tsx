@@ -1,5 +1,5 @@
 import { Choice, Field, SelectField, TextField } from "@/components/action-form"
-import type { Game, Source } from "@/lib/api"
+import type { Game, Source, Stack } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
 
 /** How much of its node a service may use. */
@@ -9,6 +9,7 @@ export function LimitFields({
   cpus,
   disk,
   diskUsed,
+  onlyDisk = false,
 }: {
   memory?: number | null
   /** Games from eggs don't start without it. */
@@ -17,29 +18,35 @@ export function LimitFields({
   disk?: number | null
   /** In bytes. */
   diskUsed?: number | null
+  /** A Compose file has the other limits itself. */
+  onlyDisk?: boolean
 }) {
   return (
     <div className="grid gap-5 sm:grid-cols-2">
-      <Field
-        label="Memory limit in MB"
-        name="memory_mb"
-        type="number"
-        min={64}
-        required={needsMemory}
-        placeholder={needsMemory ? undefined : "No limit"}
-        defaultValue={memory ? String(memory) : undefined}
-        hint="1024 MB is 1 GB. A service that needs more is stopped and started again."
-      />
-      <Field
-        label="CPU limit in cores"
-        name="cpus"
-        type="number"
-        min={0.1}
-        step={0.1}
-        placeholder="No limit"
-        defaultValue={cpus ? String(cpus) : undefined}
-        hint="0.5 is half a core. A service that needs more gets slower."
-      />
+      {!onlyDisk && (
+        <>
+          <Field
+            label="Memory limit in MB"
+            name="memory_mb"
+            type="number"
+            min={64}
+            required={needsMemory}
+            placeholder={needsMemory ? undefined : "No limit"}
+            defaultValue={memory ? String(memory) : undefined}
+            hint="1024 MB is 1 GB. A service that needs more is stopped and started again."
+          />
+          <Field
+            label="CPU limit in cores"
+            name="cpus"
+            type="number"
+            min={0.1}
+            step={0.1}
+            placeholder="No limit"
+            defaultValue={cpus ? String(cpus) : undefined}
+            hint="0.5 is half a core. A service that needs more gets slower."
+          />
+        </>
+      )}
       <Field
         label="Disk limit in MB"
         name="disk_mb"
@@ -63,6 +70,49 @@ export function VariablesField({ defaultValue }: { defaultValue?: string }) {
       defaultValue={defaultValue}
       hint="Optional, one per line"
     />
+  )
+}
+
+/** The containers to run together. */
+export function ComposeFields({ stack }: { stack?: Stack & { port: number } }) {
+  return (
+    <>
+      <TextField
+        label="Compose file"
+        name="compose"
+        required
+        rows={16}
+        maxLength={200000}
+        className="w-full rounded-lg border border-input bg-transparent px-2.5 py-2 font-mono text-base leading-relaxed whitespace-pre outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm"
+        placeholder={
+          "services:\n  app:\n    image: ghost:5\n    ports: ['2368']\n  db:\n    image: mysql:8\n    volumes: ['./data:/var/lib/mysql']"
+        }
+        defaultValue={stack?.file ?? undefined}
+        hint="Every container needs an image. Folders such as ./data become volumes, which are part of backups."
+      />
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field
+          label="Main container"
+          name="main"
+          maxLength={100}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          defaultValue={stack?.main}
+          placeholder="The first with a port"
+          hint="Gets the domain and public port. This is its name in the file."
+        />
+        <Field
+          label="Port it listens on"
+          name="port"
+          type="number"
+          min={1}
+          max={65535}
+          defaultValue={stack && String(stack.port)}
+          placeholder="From the file"
+        />
+      </div>
+    </>
   )
 }
 
@@ -162,9 +212,37 @@ export function SourceFields({ source }: { source?: Source }) {
           autoCapitalize="none"
           spellCheck={false}
           defaultValue={source?.dockerfile ?? "Dockerfile"}
-          hint="Where it is in the repository"
+          hint="If there isn't one, the panel finds out how to run Node.js, Python, PHP, Ruby, Go, Rust and plain websites."
         />
       </div>
+      <details open={!!(source?.build_command || source?.start_command)}>
+        <summary className="cursor-pointer text-sm font-medium">
+          Commands without a Dockerfile
+        </summary>
+        <div className="mt-4 grid gap-5 sm:grid-cols-2">
+          <Field
+            label="Build command"
+            name="build_command"
+            maxLength={1000}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="Found by itself"
+            defaultValue={source?.build_command}
+          />
+          <Field
+            label="Start command"
+            name="start_command"
+            maxLength={1000}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            placeholder="Found by itself"
+            defaultValue={source?.start_command}
+            hint="The app has to listen on $PORT."
+          />
+        </div>
+      </details>
       <Field
         label="Access token"
         name="token_password"

@@ -54,6 +54,10 @@ export type ServiceDetails = Service & {
   /** The environment as NAME=value lines, if you can choose it. */
   variables: string | null
   source: Source | null
+  /** The versions it can go back to, with the newest first. */
+  deploys: Deploy[]
+  /** The Compose file it runs, if any. */
+  stack: Stack | null
   /** Why the panel can't look for new commits. */
   check_error: string | null
   /** Why moving it to another node failed. */
@@ -91,12 +95,39 @@ export type Source = {
   dockerfile: string
   has_token: boolean
   auto_deploy: boolean
+  build_command: string
+  start_command: string
+  /** What kind of app it is, if the panel wrote its Dockerfile. */
+  recipe: string | null
   commit: string | null
   message: string | null
   deployed_at: number | null
   error: string | null
   log: string
 }
+
+export type Deploy = {
+  id: number
+  repo: string
+  commit: string
+  message: string
+  created_at: number
+  is_current: boolean
+}
+
+/** A Compose file, and how its last start went. */
+export type Stack = {
+  /** Only admins see it. */
+  file: string | null
+  /** The container that gets the domain and public port. */
+  main: string
+  error: string | null
+  log: string
+  parts: { name: string; state: string }[]
+}
+
+/** A login for private Docker images. */
+export type Registry = { id: number; host: string; username: string }
 
 export type Template = {
   id: string

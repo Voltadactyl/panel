@@ -1,7 +1,8 @@
 //! Fetches the code of services that are built from a GitHub repository.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -11,7 +12,18 @@ use futures_util::{Stream, stream};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-use crate::{auth::random_hex, error::ApiError, secrets::Sealed};
+use crate::{
+    auth::random_hex,
+    error::ApiError,
+    recipes::{self, Commands, Files},
+    secrets::Sealed,
+    templates::Env,
+};
+
+/// Where a Dockerfile usually is.
+const DOCKERFILE: &str = "Dockerfile";
+/// The one that the panel writes itself.
+const OWN_DOCKERFILE: &str = ".voltadactyl.Dockerfile";
 
 /// Where to find the code of a service.
 #[derive(Clone, sqlx::FromRow)]
@@ -21,6 +33,9 @@ pub struct Repo {
     pub dockerfile: String,
     pub token: Sealed,
     pub auto_deploy: bool,
+    /// These two are only for repositories without a Dockerfile.
+    pub build_command: String,
+    pub start_command: String,
 }
 
 /// What an admin fills in about a repository.
@@ -34,6 +49,8 @@ pub struct NewRepo {
     /// Keeps the saved token if left out.
     token: String,
     auto_deploy: bool,
+    build_command: String,
+    start_command: String,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -43,6 +60,10 @@ pub struct Source {
     dockerfile: String,
     has_token: bool,
     auto_deploy: bool,
+    build_command: String,
+    start_command: String,
+    /// What kind of app it is, if the panel wrote its Dockerfile.
+    recipe: Option<String>,
     commit: Option<String>,
     message: Option<String>,
     /// Unix timestamp in seconds.
@@ -53,7 +74,8 @@ pub struct Source {
 }
 
 /// The columns of a [`Source`].
-pub const SOURCE: &str = "repo, branch, dockerfile, token <> '' AS has_token, auto_deploy, commit,
+pub const SOURCE: &str = "repo, branch, dockerfile, token <> '' AS has_token, auto_deploy,
+                          build_command, start_command, recipe, commit,
                           message, extract(epoch FROM deployed_at)::bigint AS deployed_at,
                           error, log";
 
@@ -72,7 +94,7 @@ impl NewRepo {
             return Err(ApiError::Invalid("Enter a branch such as main."));
         }
         let dockerfile = match self.dockerfile.trim().trim_start_matches("./") {
-            "" => "Dockerfile",
+            "" => DOCKERFILE,
             path => path,
         };
         if dockerfile.len() > 200
@@ -91,7 +113,18 @@ impl NewRepo {
         if token.len() > 500 || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(ApiError::Invalid("This doesn't look like an access token."));
         }
+        let commands = [&self.build_command, &self.start_command].map(|text| text.trim());
+        if commands
+            .iter()
+            .any(|text| text.len() > 1000 || text.contains(char::is_control))
+        {
+            return Err(ApiError::Invalid(
+                "Enter each command on one line, of up to 1000 characters.",
+            ));
+        }
         let mut checked = Repo {
+            build_command: commands[0].into(),
+            start_command: commands[1].into(),
             repo,
             branch: branch.into(),
             dockerfile: dockerfile.into(),
@@ -176,11 +209,42 @@ impl Repo {
             &folder,
         ])
         .await?;
-        let dockerfile = code.folder.join(&self.dockerfile);
-        if !dockerfile.is_file() {
+        Ok(code)
+    }
+
+    /// The Dockerfile to use. Writes one if the repository doesn't have it, and then also says
+    /// what kind of app it found.
+    pub fn prepare(&self, code: &Code, env: &Env) -> Result<(String, Option<String>), String> {
+        if code.folder.join(&self.dockerfile).is_file() {
+            return Ok((self.dockerfile.clone(), None));
+        }
+        if self.dockerfile != DOCKERFILE {
             return Err(format!("The repository has no file {}.", self.dockerfile));
         }
-        Ok(code)
+        let files = Files::new(&code.folder).ok_or("The code is gone.")?;
+        let commands = Commands {
+            build: &self.build_command,
+            start: &self.start_command,
+        };
+        let recipe = recipes::write(&files, commands, env)?;
+        let ignored = files.read(".dockerignore").unwrap_or_default();
+        // Packages from another computer may not work here.
+        let ignored = format!("{ignored}\n**/node_modules\n**/.venv\n");
+        for (name, text) in [
+            (OWN_DOCKERFILE.to_owned(), &recipe.dockerfile),
+            (format!("{OWN_DOCKERFILE}.dockerignore"), &ignored),
+        ] {
+            let path = code.folder.join(name);
+            // The repository could have a link here that leads to another file.
+            let _ = fs::remove_file(&path);
+            let made = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path);
+            made.and_then(|mut file| file.write_all(text.as_bytes()))
+                .map_err(|error| format!("The panel couldn't write a Dockerfile: {error}"))?;
+        }
+        Ok((OWN_DOCKERFILE.into(), Some(recipe.name)))
     }
 
     async fn git(&self, args: &[&str]) -> Result<String, String> {
@@ -269,7 +333,7 @@ impl Code {
         // A Dockerfile can have a list of its own.
         let ignore = [&format!("{dockerfile}.dockerignore"), ".dockerignore"]
             .iter()
-            .find_map(|name| fs::read_to_string(self.folder.join(name)).ok())
+            .find_map(|name| Files::new(&self.folder)?.read(name))
             .unwrap_or_default();
         let ignore = Ignore::read(&ignore);
         let mut paths = Vec::new();
