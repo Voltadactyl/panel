@@ -3,6 +3,7 @@
 import {
   Activity01Icon,
   ArchiveIcon,
+  ChartLineData01Icon,
   Clock01Icon,
   CloudServerIcon,
   ComputerTerminal01Icon,
@@ -45,6 +46,12 @@ const SERVICE_TABS: Tab[] = [
     path: "/players",
     label: "Players",
     icon: GameController03Icon,
+    need: "console",
+  },
+  {
+    path: "/usage",
+    label: "Usage",
+    icon: ChartLineData01Icon,
     need: "console",
   },
   { path: "/files", label: "Files", icon: Folder01Icon, need: "files" },

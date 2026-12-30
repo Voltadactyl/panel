@@ -55,6 +55,8 @@
   --border: #dcd6c4;
   --input: #b9b29d;
   --ring: #c73d12;
+  --chart-1: #c73d12;
+  --chart-2: #2a6fb0;
   --card-foreground: #1c1a16;
   --popover-foreground: #1c1a16;
   --primary-foreground: #ffffff;
@@ -77,6 +79,8 @@
     --border: #474136;
     --input: #6b6352;
     --ring: #f0673b;
+    --chart-1: #e0603a;
+    --chart-2: #4a90d0;
     --card-foreground: #f0ecdf;
     --popover-foreground: #f0ecdf;
     --primary-foreground: #1c1a16;

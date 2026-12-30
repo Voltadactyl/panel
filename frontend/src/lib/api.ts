@@ -202,6 +202,24 @@ export type FoundFile = {
   text: string | null
 }
 
+/** What a service used in some time. */
+export type UsageHistory = {
+  start: number
+  /** The seconds between two points. */
+  step: number
+  count: number
+  /** Only the times when it ran. */
+  points: {
+    at: number
+    /** 100 is one processor core. */
+    cpu: number
+    memory: number
+    received: number
+    sent: number
+    players: number | null
+  }[]
+}
+
 export type ApiKey = {
   id: number
   name: string

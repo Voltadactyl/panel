@@ -21,7 +21,8 @@ use tokio::{
 use tokio_tungstenite::connect_async;
 use tower::ServiceExt;
 use voltadactyl::{
-    AppState, Sites, recover_backups, router, serve_sftp_on, watch_disks, watch_schedules,
+    AppState, Before, Sites, measure_usage, recover_backups, router, serve_sftp_on, watch_disks,
+    watch_schedules, watch_usage,
 };
 
 const PASSWORD: &str = "correct horse battery";
@@ -2163,6 +2164,80 @@ async fn archives_links_and_searches_work(db: PgPool) {
         let status = fetch(&normal, url, "new").await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{url}");
     }
+    remove(&admin, &uri).await;
+}
+
+#[sqlx::test]
+async fn usage_is_measured(db: PgPool) {
+    let state = AppState::new(db.clone()).await.unwrap();
+    let admin = Client::with(&state).set_up().await;
+    let new = json!({ "name": "busy", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let id = &created["id"];
+    let uri = format!("/api/services/{id}");
+    wait_until_ready(&admin, &uri).await;
+    let usage = async |range: &str| {
+        let (status, usage) = admin.get(&format!("{uri}/usage?range={range}")).await;
+        assert_eq!(status, StatusCode::OK, "{usage}");
+        usage
+    };
+
+    let mut before = Before::new();
+    measure_usage(&state, &mut before).await;
+    // Docker only counts up, so once isn't enough.
+    assert_eq!(usage("hour").await["points"], json!([]));
+    let work = "timeout 2 sh -c 'while :; do :; done'";
+    run_in(&db, id, work).await;
+    measure_usage(&state, &mut before).await;
+    let hour = usage("hour").await;
+    let point = &hour["points"][0];
+    assert!(point["cpu"].as_f64().unwrap() > 20.0, "{hour}");
+    assert!(point["memory"].as_i64().unwrap() > 1 << 20, "{hour}");
+    assert_eq!(point["players"], Value::Null);
+    let last = hour["start"].as_i64().unwrap() + 60 * 59;
+    assert!((0..=60).contains(&(last - point["at"].as_i64().unwrap())));
+
+    // Longer times are put together.
+    sqlx::query(
+        "INSERT INTO usage (service_id, at, cpu, memory, received, sent, players)
+         SELECT $1, date_bin('4 hours', now() - interval '3 days', 'epoch') + n * interval '1 minute',
+                n * 10, 100, 0, 5, n
+         FROM generate_series(1, 3) AS n",
+    )
+    .bind(id.as_i64())
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(usage("day").await["points"].as_array().unwrap().len(), 1);
+    let expected = |range: &Value| {
+        let first = &range["points"][0];
+        assert_eq!(range["points"].as_array().unwrap().len(), 2, "{range}");
+        assert_eq!(first["cpu"], 20.0);
+        assert_eq!(first["players"], 3);
+    };
+    expected(&usage("month").await);
+    // The first round also replaces old ones with averages.
+    let watch = tokio::spawn(watch_usage(state));
+    for _ in 0..100 {
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM usage WHERE is_average")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        if left == 1 {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    watch.abort();
+    expected(&usage("month").await);
+    let all: i64 = sqlx::query_scalar("SELECT count(*) FROM usage")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(all, 2);
+
+    let (status, _) = admin.get(&format!("{uri}/usage?range=year")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     remove(&admin, &uri).await;
 }
 

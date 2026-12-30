@@ -32,6 +32,7 @@ mod templates;
 mod terminal;
 mod tunnel;
 mod two_factor;
+mod usage;
 mod users;
 
 use std::{
@@ -51,6 +52,8 @@ use sqlx::PgPool;
 use sysinfo::System;
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
+
+pub use usage::Before;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -148,6 +151,18 @@ pub async fn watch_nodes(state: AppState) {
 /// Deploys new commits of services that are built from GitHub. Runs until the panel stops.
 pub async fn watch_github(state: AppState) {
     services::deploy_new_commits(state).await;
+}
+
+/// Measures what services use every minute. Runs until the panel stops.
+pub async fn watch_usage(state: AppState) {
+    usage::watch(state).await;
+}
+
+/// Measures what services used since the last time.
+pub async fn measure_usage(state: &AppState, before: &mut Before) {
+    if let Err(error) = usage::measure(state, before).await {
+        tracing::error!(?error, "couldn't save what services use");
+    }
 }
 
 /// Stops services that use too much disk space. Runs until the panel stops.
@@ -334,6 +349,7 @@ fn console() -> Router<AppState> {
         .route("/api/services/{id}/terminal", post(terminal::ticket))
         .route_layer(middleware::from_fn(auth::require_person))
         .route("/api/services/{id}/logs", get(services::logs))
+        .route("/api/services/{id}/usage", get(usage::show))
         .route("/api/services/{id}/command", post(services::command))
         .route(
             "/api/services/{id}/players",

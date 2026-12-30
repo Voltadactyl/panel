@@ -24,7 +24,7 @@ use bollard::{
         ImportImageOptions, InspectContainerOptions, InspectImageOptions, InspectNetworkOptions,
         KillContainerOptionsBuilder, ListContainersOptionsBuilder, LogsOptionsBuilder,
         RemoveContainerOptionsBuilder, RemoveImageOptions, RemoveVolumeOptionsBuilder,
-        RenameContainerOptionsBuilder, StartContainerOptions, StopContainerOptions,
+        RenameContainerOptionsBuilder, StartContainerOptions, StatsOptions, StopContainerOptions,
         UploadToContainerOptionsBuilder,
     },
 };
@@ -1098,6 +1098,40 @@ fn tar(name: &str, content: &[u8]) -> Vec<u8> {
     // Files fill whole blocks, and two empty ones mark the end.
     archive.resize(archive.len().next_multiple_of(512) + 1024, 0);
     archive
+}
+
+/// What a container used since it started, and its memory right now.
+#[derive(Clone, Copy)]
+pub struct Counters {
+    /// The time that processor cores worked for it.
+    pub cpu_nanos: u64,
+    pub memory: u64,
+    pub received: u64,
+    pub sent: u64,
+}
+
+/// Reads a container's counters, or nothing if it doesn't run.
+pub async fn counters(docker: &Docker, container: &str) -> Option<Counters> {
+    let options = StatsOptions {
+        stream: false,
+        one_shot: true,
+    };
+    let mut answers = pin!(docker.stats(container, Some(options)));
+    let stats = answers.next().await?.ok()?;
+    let memory = stats.memory_stats?;
+    // Files that are only kept in case they're needed again don't count, like in Docker's own
+    // numbers. The name depends on the version of Linux.
+    let details = memory.stats.unwrap_or_default();
+    let cached = details
+        .get("inactive_file")
+        .or(details.get("total_inactive_file"));
+    let networks = stats.networks.unwrap_or_default();
+    Some(Counters {
+        cpu_nanos: stats.cpu_stats?.cpu_usage?.total_usage?,
+        memory: memory.usage?.saturating_sub(*cached.unwrap_or(&0)),
+        received: networks.values().filter_map(|one| one.rx_bytes).sum(),
+        sent: networks.values().filter_map(|one| one.tx_bytes).sum(),
+    })
 }
 
 /// Runs a shell script in a running container and returns what it printed. Fails with the last

@@ -490,6 +490,44 @@ async fn states(state: &AppState, node: i64) -> Option<HashMap<String, String>> 
     }
 }
 
+/// A service whose container runs right now.
+pub struct Running {
+    pub id: i64,
+    pub template: String,
+    pub port: i32,
+    pub container: String,
+    pub docker: Docker,
+}
+
+/// Every service that runs on a node that can be reached.
+pub async fn running(state: &AppState) -> Result<Vec<Running>, ApiError> {
+    let query = format!("SELECT {COLUMNS} FROM services");
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .fetch_all(&state.db)
+        .await?;
+    let nodes: HashSet<i64> = rows.iter().map(|row| row.node_id).collect();
+    let load = async |node| {
+        let docker = state.nodes.docker(node).await.ok()?;
+        Some((node, (docker, states(state, node).await?)))
+    };
+    let nodes: HashMap<_, _> = join_all(nodes.into_iter().map(load))
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    let running = rows.into_iter().filter_map(|row| {
+        let (docker, states) = nodes.get(&row.node_id)?;
+        (states.get(&row.container)? == "running").then(|| Running {
+            id: row.id,
+            template: row.template,
+            port: row.port,
+            container: row.container,
+            docker: docker.clone(),
+        })
+    });
+    Ok(running.collect())
+}
+
 /// The services an account has access to. Error messages can hold details, so they're left out.
 pub async fn list(
     State(state): State<AppState>,
