@@ -9,7 +9,8 @@ import {
   LimitFields,
   VariablesField,
 } from "@/components/settings-fields"
-import type { Template } from "@/lib/api"
+import { Properties } from "@/components/properties"
+import type { ServiceDetails, Template } from "@/lib/api"
 import { getService, may, type ServiceProps } from "@/lib/service"
 import { authedApi } from "@/lib/session"
 
@@ -27,7 +28,26 @@ async function Settings({ params }: ServiceProps) {
   const result = await getService(params)
   if (!result.ok) return null
   const service = result.data
-  if (!may(service, "admin")) return <NoAccess />
+  const canChangeProperties = service.has_properties && may(service, "files")
+  if (!may(service, "admin") && !canChangeProperties) return <NoAccess />
+  return (
+    <>
+      {may(service, "admin") && <ServiceSettings service={service} />}
+      {canChangeProperties && (
+        <Properties
+          id={service.id}
+          canRestart={
+            may(service, "power") &&
+            ["running", "crashing"].includes(service.status)
+          }
+        />
+      )}
+    </>
+  )
+}
+
+/** The settings that the panel keeps, which only admins can change. */
+async function ServiceSettings({ service }: { service: ServiceDetails }) {
   const templates = await authedApi<Template[]>("/templates")
   const template = templates.ok
     ? templates.data.find(({ id }) => id === service.template)

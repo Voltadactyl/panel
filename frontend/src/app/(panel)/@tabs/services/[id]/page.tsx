@@ -14,8 +14,5 @@ export default function Page({ params }: ServiceProps) {
 async function Tabs({ params }: ServiceProps) {
   const result = await getService(params)
   if (!result.ok) return null
-  const { id, permissions, has_software } = result.data
-  return (
-    <ServiceTabs id={id} permissions={permissions} hasSoftware={has_software} />
-  )
+  return <ServiceTabs service={result.data} />
 }

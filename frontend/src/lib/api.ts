@@ -64,6 +64,8 @@ export type ServiceDetails = Service & {
   /** Nothing means it's your own image or repository. */
   kind: "database" | "app" | "game" | null
   has_software: boolean
+  /** Whether it keeps settings in a server.properties file. */
+  has_properties: boolean
   connection: { label: string; value: string; secret: boolean }[]
 }
 
@@ -270,6 +272,20 @@ export type Software = {
     version: string
   }>)[]
   problem: string | null
+}
+
+/** A setting in a Minecraft server's server.properties. */
+export type Property = {
+  name: string
+  /** Nothing for ones that the panel doesn't know. */
+  label: string | null
+  hint: string | null
+  kind:
+    | "switch"
+    | "text"
+    | { number: [least: number, most: number] }
+    | { choice: [value: string, label: string][] }
+  value: string
 }
 
 /** A page of plugins, mods or modpacks to install. */

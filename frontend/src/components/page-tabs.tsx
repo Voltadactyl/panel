@@ -22,7 +22,7 @@ import { usePathname } from "next/navigation"
 import { useEffect, useRef } from "react"
 
 import { Icon } from "@/components/icon"
-import type { Permission } from "@/lib/api"
+import type { Permission, ServiceDetails } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 type Tab = {
@@ -76,19 +76,17 @@ const ADMIN_TABS: Tab[] = [
 
 /** The parts of the open service that someone can use, right below the main navigation. */
 export function ServiceTabs({
-  id,
-  permissions,
-  hasSoftware,
+  service: { id, permissions, has_software, has_properties },
 }: {
-  id: number
-  permissions: (Permission | "admin")[]
-  hasSoftware: boolean
+  service: ServiceDetails
 }) {
-  const tabs = SERVICE_TABS.filter(
-    ({ path, need }) =>
-      (!need || permissions.includes(need)) &&
-      (path !== "/software" || hasSoftware)
-  )
+  const tabs = SERVICE_TABS.filter(({ path, need }) => {
+    if (path === "/software" && !has_software) return false
+    // Someone who can change files can also change the Minecraft settings there.
+    if (path === "/settings" && has_properties && permissions.includes("files"))
+      return true
+    return !need || permissions.includes(need)
+  })
   return <Tabs label="Service" base={`/services/${id}`} tabs={tabs} />
 }
 

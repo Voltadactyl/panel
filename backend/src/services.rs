@@ -26,7 +26,7 @@ use crate::{
     backups, databases, disk, docker,
     error::ApiError,
     github::{NewRepo, Repo, SOURCE, Source},
-    members, nodes,
+    members, nodes, properties,
     secrets::Sealed,
     templates::{self, Detail, Env},
 };
@@ -300,6 +300,8 @@ pub struct ServiceDetails {
     /// "database", "app" or "game", if it's from a template.
     kind: Option<&'static str>,
     has_software: bool,
+    /// Whether it keeps settings in a server.properties file.
+    has_properties: bool,
 }
 
 async fn find(state: &AppState, id: i64) -> Result<Row, ApiError> {
@@ -496,6 +498,7 @@ pub async fn show(
         permissions: permissions.unwrap_or_default(),
         kind: templates::find(&row.template).map(|template| template.kind),
         has_software: addons::is_for(&row.template),
+        has_properties: properties::path(&row.template).is_some(),
         service: row.describe(work.as_ref(), states.as_ref()),
         node_id,
         node_host,

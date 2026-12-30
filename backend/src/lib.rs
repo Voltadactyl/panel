@@ -19,6 +19,7 @@ mod mcp;
 mod members;
 mod nodes;
 mod password_reset;
+mod properties;
 mod schedules;
 mod secrets;
 mod server;
@@ -331,6 +332,10 @@ fn service_files() -> Router<AppState> {
         .route(
             "/api/services/{id}/files/text",
             get(files::read).put(files::write),
+        )
+        .route(
+            "/api/services/{id}/properties",
+            get(properties::show).put(properties::save),
         )
         .route("/api/services/{id}/files/folder", post(files::make_folder))
         .route("/api/services/{id}/files/rename", post(files::rename))

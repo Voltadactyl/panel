@@ -9,6 +9,7 @@ import {
   type Addons,
   type AddonSource,
   type Folder,
+  type Property,
   type Result,
 } from "@/lib/api"
 import { toCron } from "@/lib/schedule"
@@ -110,6 +111,22 @@ export async function saveSource(
   const path = `/services/${Number(id)}/source`
   const body = readSource(values)
   return finish(await authedApi(path, { method: "PUT", body }), values)
+}
+
+/** Lists the settings in a Minecraft server's own file. */
+export async function loadProperties(id: number) {
+  return authedApi<Property[]>(`/services/${Number(id)}/properties`)
+}
+
+export async function saveProperties(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const { restart, ...values } = read(form)
+  const path = `/services/${Number(id)}/properties`
+  const result = await authedApi(path, { method: "PUT", body: values })
+  if (!result.ok) return failed(result.error, { restart, ...values })
+  return restart === "on" ? act(id, "restart") : { saved: true }
 }
 
 export async function deployService(id: number): Promise<FormState> {

@@ -2280,6 +2280,43 @@ async fn plugins_and_modpacks_can_be_installed(db: PgPool) {
     remove(&admin, &uri).await;
 }
 
+#[sqlx::test]
+async fn minecraft_settings_can_be_changed(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let new = json!({ "name": "game", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let uri = format!("/api/services/{}", created["id"]);
+    wait_until_ready(&admin, &uri).await;
+    let settings = format!("{uri}/properties");
+    assert_eq!(admin.get(&settings).await.0, StatusCode::CONFLICT);
+    pretend(&db, "minecraft", &json!({ "TYPE": "PAPER" })).await;
+    let (_, service) = admin.get(&uri).await;
+    assert_eq!(service["has_properties"], true);
+    assert_eq!(admin.get(&settings).await.0, StatusCode::NOT_FOUND);
+
+    let container = "SELECT container FROM services";
+    let container: String = sqlx::query_scalar(container).fetch_one(&db).await.unwrap();
+    let file = "#Mine\\npvp=true\\nmotd=Hello\\nrcon.password=x\\n";
+    shell(&format!(
+        "docker exec {container} sh -c 'printf \"{file}\" > /data/server.properties'"
+    ));
+    let (_, found) = admin.get(&settings).await;
+    assert_eq!(found[0]["value"], "Hello");
+    assert_eq!(found[1]["kind"], "switch");
+    assert_eq!(found.as_array().unwrap().len(), 2);
+    let wrong = json!({ "rcon.password": "y" });
+    let (status, _) = admin.put(&settings, wrong).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let new = json!({ "motd": "Hé", "pvp": "false" });
+    let (status, body) = admin.put(&settings, new).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let file = shell(&format!(
+        "docker exec {container} cat /data/server.properties"
+    ));
+    assert_eq!(file, "#Mine\npvp=false\nmotd=H\\u00e9\nrcon.password=x");
+    remove(&admin, &uri).await;
+}
+
 /// Runs a command that has to work, and returns what it printed.
 fn shell(command: &str) -> String {
     let output = Command::new("sh").args(["-c", command]).output().unwrap();
