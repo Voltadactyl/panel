@@ -243,6 +243,17 @@ export async function openTerminal(
   return result.ok ? result.data : { error: result.error }
 }
 
+export async function sendCommand(
+  id: number,
+  command: string
+): Promise<{ answer?: string; error?: string }> {
+  const result = await authedApi<{ text: string }>(
+    `/services/${Number(id)}/command`,
+    { method: "POST", body: { command } }
+  )
+  return result.ok ? { answer: result.data.text } : { error: result.error }
+}
+
 const AFTER = {
   "/login": "/",
   "/setup": "/setup/email",

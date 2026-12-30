@@ -56,6 +56,7 @@ impl Host {
             vec![format!("SQL={sql}")],
         )
         .await
+        .map(drop)
         .map_err(|reason| {
             ApiError::Docker(format!("The database service {} said: {reason}", self.name))
         })

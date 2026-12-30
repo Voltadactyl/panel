@@ -18,7 +18,10 @@ use bollard::{
     models::ExecConfig,
     query_parameters::ResizeExecOptionsBuilder,
 };
-use futures_util::{SinkExt, StreamExt, stream::SplitSink};
+use futures_util::{
+    SinkExt, StreamExt,
+    stream::{self, SplitSink},
+};
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncWriteExt, time};
 
@@ -90,8 +93,9 @@ struct Size {
 #[derive(Deserialize)]
 struct Hello {
     ticket: String,
+    /// The size of the terminal, or nothing to only follow the output of the service itself.
     #[serde(flatten)]
-    size: Size,
+    size: Option<Size>,
 }
 
 /// After the hello, binary messages are the terminal's input and output, and text messages
@@ -117,18 +121,83 @@ async fn run(state: &AppState, mut socket: WebSocket) -> Result<(), String> {
         .await
         .map_err(|_| "the service can't be reached")?;
     let docker = &docker;
+    let Some(size) = hello.size else {
+        return follow(state, docker, &container, &ticket, socket).await;
+    };
 
     // Marks the shell and everything started from it, to find them again afterwards.
     let mark = format!(
         "VOLTADACTYL_TERMINAL={}",
         random_hex(8).map_err(|_| "no randomness")?
     );
-    let result = attach(
-        state, docker, &container, &mark, &ticket, hello.size, socket,
-    )
-    .await;
+    let result = attach(state, docker, &container, &mark, &ticket, size, socket).await;
     hang_up(docker, &container, &mark).await;
     result
+}
+
+/// Shows what a service writes, also after it stops and starts again.
+async fn follow(
+    state: &AppState,
+    docker: &Docker,
+    container: &str,
+    ticket: &Ticket,
+    socket: WebSocket,
+) -> Result<(), String> {
+    let (mut to_browser, mut from_browser) = socket.split();
+    let show = async {
+        let mut check = time::interval(Duration::from_secs(15));
+        let mut shown = None;
+        let mut output = stream::empty().boxed();
+        let mut is_open = false;
+        loop {
+            let message = tokio::select! {
+                chunk = output.next(), if is_open => match chunk {
+                    Some(Ok(chunk)) => Message::Binary(chunk),
+                    _ => {
+                        is_open = false;
+                        continue;
+                    }
+                },
+                () = time::sleep(Duration::from_secs(1)), if !is_open => {
+                    let Ok(Some((started, runs))) = docker::last_start(docker, container).await else {
+                        continue;
+                    };
+                    // The first time also shows the last lines of a service that's stopped.
+                    if shown.is_none() || (runs && shown != Some(started)) {
+                        let since = shown.map(|_| started);
+                        output = docker::follow(docker, container, since).boxed();
+                        shown = Some(started);
+                        is_open = true;
+                    }
+                    continue;
+                }
+                // Also keeps proxies from closing a quiet connection.
+                _ = check.tick() => {
+                    if !auth::is_admin_session(&state.db, &ticket.session).await {
+                        say(&mut to_browser, "You no longer have access.").await;
+                        break;
+                    }
+                    Message::Ping(Default::default())
+                }
+            };
+            if to_browser.send(message).await.is_err() {
+                break;
+            }
+        }
+        let _ = to_browser.close().await;
+    };
+    let wait_for_close = async {
+        while let Some(Ok(message)) = from_browser.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = show => {}
+        () = wait_for_close => {}
+    }
+    Ok(())
 }
 
 async fn attach(

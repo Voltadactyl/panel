@@ -20,6 +20,7 @@ import { AccessFields } from "@/components/access-fields"
 import { ActionButton } from "@/components/action-button"
 import { ActionForm } from "@/components/action-form"
 import { AutoRefresh } from "@/components/auto-refresh"
+import { Console } from "@/components/console"
 import { Copyable } from "@/components/copyable"
 import { Databases as DatabaseList } from "@/components/databases"
 import { LoadError } from "@/components/load-error"
@@ -61,15 +62,13 @@ export default function ServicePage({ params }: Props) {
 async function Content({ params }: Props) {
   const id = Number((await params).id)
   if (!Number.isSafeInteger(id)) notFound()
-  const [result, logs, allocations, templates, nodes, databases] =
-    await Promise.all([
-      authedApi<ServiceDetails>(`/services/${id}`),
-      authedApi<{ text: string }>(`/services/${id}/logs`),
-      authedApi<Allocation[]>("/allocations"),
-      authedApi<Template[]>("/templates"),
-      authedApi<Node[]>("/nodes"),
-      authedApi<Databases>(`/services/${id}/databases`),
-    ])
+  const [result, allocations, templates, nodes, databases] = await Promise.all([
+    authedApi<ServiceDetails>(`/services/${id}`),
+    authedApi<Allocation[]>("/allocations"),
+    authedApi<Template[]>("/templates"),
+    authedApi<Node[]>("/nodes"),
+    authedApi<Databases>(`/services/${id}/databases`),
+  ])
   if (!result.ok) {
     if (result.status === 404) notFound()
     return <LoadError message={result.error} />
@@ -156,19 +155,13 @@ async function Content({ params }: Props) {
 
       <div className="grid grid-cols-1 gap-12">
         <section>
-          <h2 className="mb-4 text-xl font-bold">Terminal</h2>
-          {status === "running" ? (
-            <>
-              {template?.console && (
-                <p className="mb-4 text-muted-foreground">{template.console}</p>
-              )}
-              <Terminal id={id} name={name} />
-            </>
-          ) : (
-            <p className="text-muted-foreground">
-              Opens once the service is running.
-            </p>
-          )}
+          <h2 className="mb-4 text-xl font-bold">Console</h2>
+          <Console
+            // A game that isn't running can't take commands.
+            takesCommands={isGame && status === "running"}
+            id={id}
+            name={name}
+          />
         </section>
 
         {service.source && (
@@ -270,13 +263,13 @@ async function Content({ params }: Props) {
         </section>
 
         <section>
-          <h2 className="mb-4 text-xl font-bold">Logs</h2>
-          {!logs.ok ? (
-            <LoadError message={logs.error} />
-          ) : logs.data.text ? (
-            <Logs text={logs.data.text} />
+          <h2 className="mb-4 text-xl font-bold">Terminal</h2>
+          {status === "running" ? (
+            <Terminal id={id} name={name} />
           ) : (
-            <p className="text-muted-foreground">Nothing logged yet.</p>
+            <p className="text-muted-foreground">
+              Opens once the service is running.
+            </p>
           )}
         </section>
 

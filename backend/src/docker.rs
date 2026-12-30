@@ -27,6 +27,7 @@ use bollard::{
     },
 };
 use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     sync::mpsc::{Sender, channel},
     time::{sleep, timeout},
@@ -333,13 +334,14 @@ pub async fn transfer(
     Ok(())
 }
 
-/// Runs a shell script in a running container. Fails with the last thing it printed.
+/// Runs a shell script in a running container and returns what it printed. Fails with the last
+/// line of that.
 pub async fn run(
     docker: &Docker,
     container: &str,
     script: &str,
     env: Vec<String>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let work = async {
         let config = ExecConfig {
             cmd: Some(vec!["sh".into(), "-c".into(), script.into()]),
@@ -361,7 +363,7 @@ pub async fn run(
         Ok((code == Some(0), text))
     };
     match timeout(Duration::from_secs(30), work).await {
-        Ok(Ok((true, _))) => Ok(()),
+        Ok(Ok((true, text))) => Ok(plain(&text)),
         Ok(Ok((false, text))) => {
             let last = text.lines().rfind(|line| !line.trim().is_empty());
             Err(last.unwrap_or("nothing").chars().take(300).collect())
@@ -737,6 +739,39 @@ pub async fn logs(docker: &Docker, container: &str) -> Result<String, Error> {
         }
     }
     Ok(plain(&String::from_utf8_lossy(&bytes)))
+}
+
+/// When a container last started, as Unix time in seconds, and whether it still runs.
+pub async fn last_start(docker: &Docker, container: &str) -> Result<Option<(i64, bool)>, Error> {
+    let options = None::<InspectContainerOptions>;
+    let state = match docker.inspect_container(container, options).await {
+        Ok(found) => found.state,
+        Err(error) if is_status(&error, 404) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(state.and_then(|state| {
+        let started = OffsetDateTime::parse(state.started_at.as_deref()?, &Rfc3339).ok()?;
+        Some((started.unix_timestamp(), state.running.unwrap_or(false)))
+    }))
+}
+
+/// What a container writes, as it writes it, until it stops. Starts with the last lines, or with
+/// everything since a time.
+pub fn follow(
+    docker: &Docker,
+    container: &str,
+    since: Option<i64>,
+) -> impl Stream<Item = Result<Bytes, Error>> + Send + use<> {
+    let options = LogsOptionsBuilder::new()
+        .stdout(true)
+        .stderr(true)
+        .follow(true)
+        .tail(if since.is_some() { "all" } else { "500" })
+        .since(since.and_then(|since| since.try_into().ok()).unwrap_or(0))
+        .build();
+    docker
+        .logs(container, Some(options))
+        .map_ok(|chunk| chunk.into_bytes())
 }
 
 /// Leaves out what programs send to color their output on a terminal.

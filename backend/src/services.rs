@@ -1362,6 +1362,61 @@ pub async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+pub struct Command {
+    command: String,
+}
+
+#[derive(Serialize)]
+pub struct Answer {
+    /// What the game answered. Some games only answer in their output.
+    text: String,
+}
+
+/// Gives a command to a game server, like someone at its console.
+pub async fn command(
+    State(state): State<AppState>,
+    log: Log,
+    Path(id): Path<i64>,
+    Json(new): Json<Command>,
+) -> Result<Json<Answer>, ApiError> {
+    let row = find(&state, id).await?;
+    let text = send_command(&state, &row, &new.command).await?;
+    let target = format!("{} on {}", new.command.trim(), row.name);
+    log.write("Ran command", &target).await;
+    Ok(Json(Answer { text }))
+}
+
+async fn send_command(state: &AppState, row: &Row, command: &str) -> Result<String, ApiError> {
+    let command = check_command(&row.template, command)?;
+    let docker = state.nodes.docker(row.node_id).await?;
+    let env = vec![format!("COMMAND={}", command.text)];
+    docker::run(&docker, &row.container, command.script, env)
+        .await
+        .map_err(|reason| ApiError::Docker(format!("{} said: {reason}", row.name)))
+}
+
+/// A command for a game, and the script that passes it on.
+struct Checked<'a> {
+    text: &'a str,
+    script: &'static str,
+}
+
+fn check_command<'a>(template: &str, command: &'a str) -> Result<Checked<'a>, ApiError> {
+    let game = templates::find(template).and_then(|template| template.game.as_ref());
+    let game = game.ok_or(ApiError::Conflict("Only game servers take commands."))?;
+    let text = command.trim();
+    if text.is_empty() || text.len() > 1000 || text.contains(char::is_control) {
+        return Err(ApiError::Invalid(
+            "Enter one command of up to 1000 characters.",
+        ));
+    }
+    Ok(Checked {
+        text,
+        script: game.console,
+    })
+}
+
 #[derive(Serialize)]
 pub struct Logs {
     text: String,

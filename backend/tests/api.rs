@@ -1062,6 +1062,44 @@ async fn services_get_their_own_databases(db: PgPool) {
     }
 }
 
+#[sqlx::test]
+async fn output_can_be_followed_across_a_restart(db: PgPool) {
+    let admin = Client::admin(db).await;
+    let new = json!({ "name": "follow", "template": "valkey" });
+    let (_, created) = admin.post("/api/services", new).await;
+    let uri = format!("/api/services/{}", created["id"]);
+    wait_until_ready(&admin, &uri).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(axum::serve(listener, admin.api.clone()).into_future());
+
+    let ticket = admin.post(&format!("{uri}/terminal"), json!({})).await.1["ticket"].clone();
+    let (mut socket, _) = connect_async(format!("ws://{address}/api/terminal"))
+        .await
+        .unwrap();
+    let hello = json!({ "ticket": ticket }).to_string();
+    socket.send(hello.into()).await.unwrap();
+    let mut output = String::new();
+    let mut restarted = false;
+    while output.matches("Ready to accept").count() < 2 {
+        let message = timeout(Duration::from_secs(20), socket.next()).await;
+        let message = message.expect(&output).unwrap().unwrap();
+        if message.is_binary() {
+            output.push_str(&String::from_utf8_lossy(&message.into_data()));
+        }
+        if !restarted && output.contains("Ready to accept") {
+            restarted = true;
+            let (status, _) = admin.post(&format!("{uri}/restart"), json!({})).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+    }
+
+    let command = json!({ "command": "list" });
+    let (status, _) = admin.post(&format!("{uri}/command"), command).await;
+    assert_eq!(status, StatusCode::CONFLICT, "only games take commands");
+    remove(&admin, &uri).await;
+}
+
 /// Runs a command in a service's container and returns what it printed.
 async fn run_in(db: &PgPool, id: &Value, command: &str) -> String {
     let container: String = sqlx::query_scalar("SELECT container FROM services WHERE id = $1")

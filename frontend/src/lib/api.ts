@@ -85,7 +85,6 @@ export type Game = {
     default: string
     hint: string | null
   }[]
-  console: string | null
 }
 
 export type Node = {

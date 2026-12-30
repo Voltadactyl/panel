@@ -133,6 +133,7 @@ pub fn router(state: AppState) -> Router {
             "/api/services/{id}/databases/{database}",
             delete(databases::remove),
         )
+        .route("/api/services/{id}/command", post(services::command))
         .route("/api/services/{id}/move", post(services::move_to))
         .route("/api/services/{id}/suspend", post(services::suspend))
         .route("/api/services/{id}/unsuspend", post(services::unsuspend))

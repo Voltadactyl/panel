@@ -45,11 +45,12 @@ The mail server password is stored unencrypted in Postgres, because the panel ne
 
 ## Services
 
-Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Uptime Kuma, n8n or any Docker image. Open a service to use its terminal, see its connection details and logs, or stop it.
+Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Uptime Kuma, n8n or any Docker image. Open a service to use its console and terminal, see its connection details, or stop it.
 
 - **Game servers:** Minecraft, Terraria and Factorio need a public port, which you add on the node's page first.
 - **Minecraft networks:** add Velocity, BungeeCord or Waterfall and enter the names of the servers behind it. On those servers, choose to let players join through a proxy. They then trust the proxy and have no public port.
 - **From GitHub:** the panel builds a repository's Dockerfile and deploys new commits within about a minute of a push. If a build fails, the version from before keeps running. Private repositories need an access token, which is stored unencrypted in the panel's database.
+- **Console:** shows a service's output live. Game servers also have a box to send commands.
 - **Limits:** each service can have a memory, CPU and disk limit. The panel measures disk space every minute and stops a service that uses more, so it can go over for a moment. Builds don't count towards the limits.
 - **Between services:** services on the same node share a private network and connect using each other's names.
 - **Domains:** apps and your own images can have a domain with HTTPS. This uses the proxy that comes with Dokploy, so it needs Dokploy on the server the service runs on. Point the domain to that server with an A record first.
@@ -78,6 +79,7 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 | `GET /api/services/{id}` | Shows one, including its passwords |
 | `POST /api/services` | Adds one, such as `{"name": "cache", "template": "valkey", "memory_mb": 256}` |
 | `POST /api/services/{id}/start` | Also `stop`, `restart`, `suspend`, `unsuspend`, `reinstall` and `deploy` |
+| `POST /api/services/{id}/command` | Sends a command to a game server, such as `{"command": "list"}` |
 | `POST /api/services/{id}/move` | Moves it, such as `{"node_id": 2, "public_port": 25565}` |
 | `POST /api/services/{id}/databases` | Adds a database, such as `{"host_id": 3, "name": "luckperms"}`. `GET` lists them with their passwords. |
 | `PUT /api/services/{id}/settings` | Sets its limits, such as `{"memory_mb": 512, "cpus": 1, "disk_mb": 2000}`. Limits you leave out are removed. |

@@ -33,8 +33,9 @@ pub struct Game {
     /// The license to agree to.
     pub eula: Option<&'static str>,
     pub settings: &'static [Setting],
-    /// How to use the game's own commands in the terminal.
-    console: Option<&'static str>,
+    /// A script that gives $COMMAND to the game.
+    #[serde(skip)]
+    pub console: &'static str,
 }
 
 /// Something to choose about a game, which is passed on as an environment variable.
@@ -107,6 +108,9 @@ const fn max_players(default: &'static str) -> Setting {
 /// Set to FALSE on Minecraft servers that players join through a proxy.
 const ONLINE_MODE: &str = "ONLINE_MODE";
 
+/// For games that read commands from a pipe. Gives up if nothing is reading it.
+const PIPE: &str = "timeout 5 sh -c 'printf \"%s\\n\" \"$COMMAND\" > /tmp/console' || { echo 'The game is not ready yet.'; false; }";
+
 /// What Velocity, BungeeCord and Waterfall have in common.
 const PROXY: Game = Game {
     ports: &["25565/tcp"],
@@ -121,9 +125,7 @@ const PROXY: Game = Game {
             "The names of your Minecraft servers on the same node, such as lobby survival. Players start on the first one. On each of them, let players join through a proxy.",
         ),
     }],
-    console: Some(
-        "Send commands with echo, such as echo glist > /tmp/console. The answer appears in the logs.",
-    ),
+    console: PIPE,
 };
 
 pub const TEMPLATES: &[Template] = &[
@@ -270,7 +272,7 @@ pub const TEMPLATES: &[Template] = &[
                     ),
                 },
             ],
-            console: Some("Type rcon-cli to open the server console."),
+            console: "rcon-cli \"$COMMAND\"",
         }),
     },
     Template {
@@ -338,9 +340,7 @@ pub const TEMPLATES: &[Template] = &[
                 DIFFICULTY,
                 max_players("10"),
             ],
-            console: Some(
-                "Run commands with send-command, such as send-command list. The answer appears in the logs.",
-            ),
+            console: "send-command \"$COMMAND\"",
         }),
     },
     Template {
@@ -365,9 +365,7 @@ pub const TEMPLATES: &[Template] = &[
                 },
                 max_players("8"),
             ],
-            console: Some(
-                "Send commands with echo, such as echo help > /tmp/console. The answer appears in the logs.",
-            ),
+            console: PIPE,
         }),
     },
     Template {
@@ -383,7 +381,7 @@ pub const TEMPLATES: &[Template] = &[
             memory_mb: 2048,
             eula: None,
             settings: &[],
-            console: Some("Run commands with rcon, such as rcon /players."),
+            console: "rcon \"$COMMAND\"",
         }),
     },
 ];

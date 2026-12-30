@@ -15,9 +15,22 @@ const THEME = {
   selectionBackground: "#5a5141",
 }
 
-/** A shell inside a service's container. */
-export function Terminal({ id, name }: { id: number; name: string }) {
+/** A shell inside a service's container, or the live output of the service itself. */
+export function Terminal({
+  id,
+  name,
+  follows = false,
+  extra,
+}: {
+  id: number
+  name: string
+  /** Only shows the output of the service. */
+  follows?: boolean
+  /** Something to add to the output. Each new object is added once. */
+  extra?: { text: string }
+}) {
   const box = useRef<HTMLDivElement>(null)
+  const current = useRef<{ write: (text: string) => void }>(null)
   const [attempt, setAttempt] = useState(0)
   const [ended, setEnded] = useState<string>()
 
@@ -40,8 +53,11 @@ export function Terminal({ id, name }: { id: number; name: string }) {
       const terminal = new Terminal({
         theme: THEME,
         fontSize: 14,
-        cursorBlink: true,
+        cursorBlink: !follows,
         screenReaderMode: true,
+        disableStdin: follows,
+        convertEol: follows,
+        scrollback: follows ? 5000 : 1000,
       })
       const fit = new FitAddon()
       terminal.loadAddon(fit)
@@ -58,15 +74,24 @@ export function Terminal({ id, name }: { id: number; name: string }) {
       }
 
       socket.onopen = () => {
-        send(JSON.stringify({ ticket: access.ticket, ...size() }))
-        terminal.focus()
+        send(JSON.stringify({ ticket: access.ticket, ...(!follows && size()) }))
+        if (!follows) terminal.focus()
       }
       socket.onmessage = ({ data }) => terminal.write(new Uint8Array(data))
       socket.onclose = () => {
-        if (!cancelled) setEnded("The terminal was closed.")
+        if (!cancelled)
+          setEnded(
+            follows ? "The connection was lost." : "The terminal was closed."
+          )
       }
-      terminal.onData((data) => send(encoder.encode(data)))
-      terminal.onResize(() => send(JSON.stringify(size())))
+      if (follows) {
+        // Hides the cursor, because there's nothing to type here.
+        terminal.write("\x1b[?25l")
+        current.current = terminal
+      } else {
+        terminal.onData((data) => send(encoder.encode(data)))
+        terminal.onResize(() => send(JSON.stringify(size())))
+      }
       const observer = new ResizeObserver(() => fit.fit())
       observer.observe(element)
 
@@ -86,14 +111,18 @@ export function Terminal({ id, name }: { id: number; name: string }) {
       cancelled = true
       close()
     }
-  }, [id, attempt])
+  }, [id, attempt, follows])
+
+  useEffect(() => {
+    if (extra) current.current?.write(extra.text)
+  }, [extra])
 
   return (
     <div className="overflow-hidden rounded-md bg-ink p-4">
       <div
         ref={box}
         role="group"
-        aria-label={`Terminal in ${name}`}
+        aria-label={`${follows ? "Output of" : "Terminal in"} ${name}`}
         className="h-96"
       />
       {ended && (
