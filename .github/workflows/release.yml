@@ -1,9 +1,13 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 publishes that version. Panels then offer it as an update.
+# Publishes the version in the code, with a tag such as v0.1.0. Panels then offer it as an update.
+# To make a new one, change the version in backend/Cargo.toml, backend/Cargo.lock and
+# frontend/package.json. Then choose "Run workflow" on the Actions page.
 on:
-  push:
-    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release
 
 permissions:
   contents: read
@@ -13,17 +17,27 @@ env:
 
 jobs:
   check:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Compare the tag with the versions in the code
+      - name: Find the version, which has to be new
+        id: version
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="$(jq -r .version frontend/package.json)"
           grep -qx "version = \"$version\"" backend/Cargo.toml
-          test "$(jq -r .version frontend/package.json)" = "$version"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Version $version already exists. Change the version first."
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   image:
     needs: check
@@ -60,7 +74,9 @@ jobs:
 
   # Comes last, because panels look for the newest release and then download its image.
   release:
-    needs: image
+    needs: [check, image]
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -74,9 +90,9 @@ jobs:
       - name: Publish the image for both processors
         run: |
           docker buildx imagetools create \
-            -t "$IMAGE:${GITHUB_REF_NAME#v}" -t "$IMAGE:latest" \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" \
             "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
       - name: Publish the release
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Voltadactyl ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Voltadactyl $VERSION" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
