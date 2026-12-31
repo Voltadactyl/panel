@@ -74,6 +74,14 @@ async function Content({ params }: Props) {
         )}
       </p>
 
+      {!node.local && !node.wings && (
+        <p className="mb-12 max-w-xl bg-muted px-5 py-4">
+          New nodes always use Wings, and this one doesn&apos;t. It keeps
+          working. To stop using it, move its services to another node and then
+          remove it.
+        </p>
+      )}
+
       {setup ? (
         <section className="mb-12">
           <h2 className="text-xl font-bold">Install Wings</h2>

@@ -139,6 +139,12 @@ impl Runtime {
         let _ = timeout(Duration::from_secs(60 * 60), free).await;
     }
 
+    /// Whether anything happens to any service right now.
+    pub fn is_busy(&self) -> bool {
+        let work = self.work();
+        work.values().any(|work| matches!(work, Work::Busy(_)))
+    }
+
     /// Why the last thing that happened to a service failed, if it did.
     pub fn failure(&self, id: i64) -> Option<String> {
         match self.work().get(&id) {

@@ -129,6 +129,16 @@ export type Stack = {
 }
 
 /** A login for private Docker images. */
+export type PanelUpdate = {
+  version: string
+  /** A newer version, if there is one. */
+  new: { version: string; url: string; notes: string } | null
+  is_updating: boolean
+  error: string | null
+  /** Why this panel can't update itself. */
+  problem: string | null
+}
+
 export type Registry = { id: number; host: string; username: string }
 
 export type Template = {

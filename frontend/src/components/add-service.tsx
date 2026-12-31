@@ -43,21 +43,21 @@ export function AddService({ templates }: { templates: Template[] }) {
         templates={templates.filter(({ kind }) => kind === "game")}
       />
       <Link
-        href="/services/new/custom"
+        href="/admin/services/new/custom"
         className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
       >
         <Icon icon={PackageIcon} />
         Add Docker image
       </Link>
       <Link
-        href="/services/new/compose"
+        href="/admin/services/new/compose"
         className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
       >
         <Icon icon={ContainerIcon} />
         Add Docker Compose
       </Link>
       <Link
-        href="/services/new/github"
+        href="/admin/services/new/github"
         className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
       >
         <Icon icon={GithubIcon} />
@@ -88,7 +88,7 @@ function TemplateMenu({
           <DropdownMenuItem
             key={id}
             className="cursor-pointer px-3 py-2"
-            render={<Link href={`/services/new/${id}`} />}
+            render={<Link href={`/admin/services/new/${id}`} />}
           >
             <span>
               <span className="block font-semibold">{name}</span>

@@ -53,7 +53,7 @@ async function Content({ params }: Props) {
   return (
     <div className="max-w-md">
       <Link
-        href="/"
+        href="/admin/services"
         className="text-sm font-medium underline underline-offset-4"
       >
         Back to services

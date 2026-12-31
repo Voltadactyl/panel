@@ -84,6 +84,12 @@ const FOR_ADMINS: Setting[] = [
     words: "email smtp send test",
   },
   {
+    title: "Add a service",
+    tab: "Admin",
+    href: "/admin/services",
+    words: "new create server game database app github compose docker",
+  },
+  {
     title: "Nodes",
     tab: "Admin",
     href: "/admin/nodes",
@@ -118,6 +124,12 @@ const FOR_ADMINS: Setting[] = [
     tab: "Admin",
     href: "/admin/activity",
     words: "log history audit",
+  },
+  {
+    title: "Updates",
+    tab: "Admin",
+    href: "/admin/updates",
+    words: "upgrade new version release panel",
   },
 ]
 

@@ -38,6 +38,7 @@ mod templates;
 mod terminal;
 mod tunnel;
 mod two_factor;
+pub mod updates;
 mod usage;
 mod users;
 mod wings;
@@ -74,6 +75,7 @@ pub struct AppState {
     pub(crate) file_tasks: Arc<file_tasks::Tasks>,
     pub(crate) dns: Arc<dns::Dns>,
     pub(crate) http: reqwest::Client,
+    pub(crate) updates: Arc<updates::Updates>,
     pub sites: Arc<Sites>,
 }
 
@@ -89,6 +91,9 @@ pub struct Sites {
     pub dns: String,
     /// A page that says which address it's visited from.
     pub trace: String,
+    /// What says which release of the panel is the newest, and where its images are.
+    pub releases: String,
+    pub image: String,
     /// Whether files can also be downloaded from the panel's own network. Only for tests.
     pub allow_private: bool,
 }
@@ -103,6 +108,12 @@ impl Default for Sites {
             cloudflare: "https://api.cloudflare.com/client/v4".into(),
             dns: "https://cloudflare-dns.com/dns-query".into(),
             trace: "https://www.cloudflare.com/cdn-cgi/trace".into(),
+            // Someone with their own version of the panel can use their own releases.
+            releases: std::env::var("VOLTADACTYL_RELEASES").unwrap_or_else(|_| {
+                "https://api.github.com/repos/Voltadactyl/panel/releases/latest".into()
+            }),
+            image: std::env::var("VOLTADACTYL_IMAGE")
+                .unwrap_or_else(|_| "ghcr.io/voltadactyl/panel".into()),
             allow_private: false,
         }
     }
@@ -134,6 +145,7 @@ impl AppState {
             file_tasks: Arc::default(),
             dns: Arc::default(),
             http,
+            updates: Arc::default(),
             sites: Arc::default(),
         })
     }
@@ -185,6 +197,11 @@ pub async fn measure_usage(state: &AppState, before: &mut Before) {
 /// Keeps the DNS records of game servers up to date. Runs until the panel stops.
 pub async fn watch_dns(state: AppState) {
     dns::watch(state).await;
+}
+
+/// Looks for new versions of the panel. Runs until the panel stops.
+pub async fn watch_updates(state: AppState) {
+    updates::watch(state).await;
 }
 
 /// Stops services that use too much disk space. Runs until the panel stops.
@@ -253,6 +270,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/settings/smtp/test", post(mail::test))
         .route("/api/settings/captcha", put(captcha::set))
         .route("/api/settings/name", put(branding::set_name))
+        .route("/api/update", get(updates::show).post(updates::begin))
+        .route("/api/update/check", post(updates::check))
         .route(
             "/api/settings/logo",
             put(branding::set_logo).delete(branding::remove_logo),
@@ -284,8 +303,6 @@ pub fn router(state: AppState) -> Router {
 
     let admin = Router::new()
         .merge(in_person)
-        .route("/api/nodes", post(nodes::create))
-        .route("/api/nodes/key", get(nodes::key))
         .route("/api/nodes/wings", post(nodes::create_wings))
         .route("/api/nodes/{id}", delete(nodes::remove))
         .route("/api/nodes/{id}/allocations", post(allocations::create))

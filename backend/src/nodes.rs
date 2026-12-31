@@ -115,6 +115,11 @@ impl Nodes {
     }
 
     /// What runs the services of a node, if it can be reached.
+    /// Docker on the panel's own server.
+    pub async fn local(&self) -> Result<Docker, ApiError> {
+        self.docker(self.local).await
+    }
+
     pub async fn host(&self, node: i64) -> Result<Host, ApiError> {
         match self.wings(node) {
             Ok(wings) => Ok(Host::Wings(wings)),
@@ -269,7 +274,7 @@ struct Row {
 }
 
 impl Row {
-    /// Where its Docker is reached over SSH, if that's how it works.
+    /// Where its Docker is reached over SSH. New nodes always have Wings instead.
     fn address(&self) -> Option<Address> {
         if self.has_wings {
             return None;
@@ -371,101 +376,6 @@ pub async fn list(
     };
     let rows = all(&state.db).await?;
     Ok(Json(join_all(rows.into_iter().map(describe)).await))
-}
-
-#[derive(Serialize)]
-pub struct Key {
-    /// The line that lets the panel in, for a server's authorized_keys file.
-    authorized_key: String,
-}
-
-pub async fn key(State(state): State<AppState>) -> Result<Json<Key>, ApiError> {
-    let key = state.nodes.tunnels.public_key(&state.db).await?;
-    // The panel only forwards Docker's socket, so the key can't run commands.
-    Ok(Json(Key {
-        authorized_key: format!(r#"restrict,port-forwarding,command="false" {key}"#),
-    }))
-}
-
-#[derive(Deserialize)]
-pub struct NewNode {
-    name: String,
-    host: String,
-    port: u16,
-    username: String,
-}
-
-impl NewNode {
-    fn validate(&self) -> Result<(), ApiError> {
-        if !(1..=40).contains(&self.name.trim().chars().count()) {
-            return Err(ApiError::Invalid("Use 1 to 40 characters for the name."));
-        }
-        // These are passed to ssh, so they can't look like options.
-        let host_ok = (1..=253).contains(&self.host.len())
-            && self
-                .host
-                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == ':')
-            && self
-                .host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b));
-        if !host_ok {
-            return Err(ApiError::Invalid(
-                "Enter the server's IP address or hostname, such as 203.0.113.10.",
-            ));
-        }
-        if self.port == 0 {
-            return Err(ApiError::Invalid("Enter a port from 1 to 65535."));
-        }
-        let user_ok = (1..=32).contains(&self.username.len())
-            && self
-                .username
-                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && self
-                .username
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b));
-        if !user_ok {
-            return Err(ApiError::Invalid("Enter a username such as root."));
-        }
-        Ok(())
-    }
-}
-
-/// Adds a server once the panel can use its Docker.
-pub async fn create(
-    State(state): State<AppState>,
-    log: Log,
-    Json(new): Json<NewNode>,
-) -> Result<StatusCode, ApiError> {
-    new.validate()?;
-    let address = Address {
-        host: new.host.to_lowercase(),
-        port: new.port.into(),
-        username: new.username,
-        known_hosts: String::new(),
-    };
-    let tunnel = state
-        .nodes
-        .tunnels
-        .open(&state.db, &address)
-        .await?
-        .map_err(ApiError::Refused)?;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO nodes (name, host, port, username, known_hosts)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
-    )
-    .bind(new.name.trim())
-    .bind(address.host)
-    .bind(address.port)
-    .bind(address.username)
-    .bind(&tunnel.known_hosts)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|error| ApiError::unique(error, "A node with this name already exists."))?;
-    state.nodes.remote().insert(id, online(tunnel));
-    log.write("Added node", new.name.trim()).await;
-    Ok(StatusCode::CREATED)
 }
 
 #[derive(Deserialize)]

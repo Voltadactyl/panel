@@ -170,6 +170,16 @@ export async function addRegistry(form: FormData): Promise<FormState> {
   )
 }
 
+/** Looks for a new version of the panel. */
+export async function checkForUpdate(): Promise<FormState> {
+  return finish(await authedApi("/update/check", { method: "POST" }))
+}
+
+/** Replaces the panel with its newest version, which stops it for a moment. */
+export async function updatePanel(): Promise<FormState> {
+  return finish(await authedApi("/update", { method: "POST" }))
+}
+
 export async function removeRegistry(id: number): Promise<FormState> {
   return finish(
     await authedApi(`/registries/${Number(id)}`, { method: "DELETE" })
@@ -666,16 +676,6 @@ export async function addApiKey(
 
 export async function removeApiKey(id: number): Promise<FormState> {
   return finish(await authedApi(`/keys/${Number(id)}`, { method: "DELETE" }))
-}
-
-export async function addNode(form: FormData): Promise<FormState> {
-  const values = read(form)
-  const port = readPort(values.port)
-  if (!port) return failed(BAD_PORT, values)
-  const body = { ...values, port }
-  const result = await authedApi("/nodes", { method: "POST", body })
-  if (!result.ok) return failed(result.error, values)
-  redirect("/admin/nodes")
 }
 
 export async function addWings(form: FormData): Promise<FormState> {

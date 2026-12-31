@@ -3,8 +3,8 @@ use std::{env, error::Error};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tokio::net::TcpListener;
 use voltadactyl::{
-    AppState, recover_backups, reset_password, router, serve_sftp, watch_disks, watch_dns,
-    watch_github, watch_nodes, watch_schedules, watch_usage,
+    AppState, recover_backups, reset_password, router, serve_sftp, updates, watch_disks, watch_dns,
+    watch_github, watch_nodes, watch_schedules, watch_updates, watch_usage,
 };
 
 #[tokio::main]
@@ -19,15 +19,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Ok(url) => url.parse()?,
         Err(_) => PgConnectOptions::new(),
     };
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    // The panel starts itself like this to update. This can't be connected to the database, because
+    // Postgres only copies one that nobody uses.
+    if let ["replace", panel, image] = arguments[..] {
+        let docker = bollard::Docker::connect_with_local_defaults()?;
+        let docker = docker.negotiate_version().await?;
+        return Ok(updates::replace(&docker, &options, panel, image).await?);
+    }
     let db = PgPoolOptions::new()
         .connect_with(options)
         .await
         .map_err(|error| format!("couldn't connect to Postgres: {error}"))?;
-    let mut arguments = env::args().skip(1);
-    match (arguments.next().as_deref(), arguments.next()) {
-        (None, _) => {}
-        (Some("reset-password"), Some(username)) => {
-            let password = reset_password(&db, &username).await?;
+    match arguments[..] {
+        [] => {}
+        ["reset-password", username] => {
+            let password = reset_password(&db, username).await?;
             println!("Log in as {username} with this password, and change it: {password}");
             return Ok(());
         }
@@ -41,6 +49,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     tokio::spawn(watch_dns(state.clone()));
     tokio::spawn(recover_backups(state.clone()));
     tokio::spawn(watch_schedules(state.clone()));
+    tokio::spawn(watch_updates(state.clone()));
     tokio::spawn(serve_sftp(state.clone()));
 
     let listener = TcpListener::bind(&addr).await?;

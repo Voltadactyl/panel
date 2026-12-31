@@ -480,10 +480,14 @@ async fn nodes_are_managed_by_admins(db: PgPool) {
     assert_eq!(nodes[1]["name"], "Berlin");
     assert_eq!(nodes[1]["address"], Value::Null);
     assert_eq!(nodes[1]["error"], Value::Null);
-    assert_eq!(sam.get("/api/nodes/key").await.0, StatusCode::FORBIDDEN);
     assert_eq!(sam.delete(&berlin).await, StatusCode::FORBIDDEN);
+    let new = json!({ "name": "x", "url": "https://x.test", "panel_url": "https://y.test" });
+    let (status, _) = sam.post("/api/nodes/wings", new).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Other nodes than those with Wings can't be added anymore.
     let new = json!({ "name": "x", "host": "203.0.113.11", "port": 22, "username": "root" });
-    assert_eq!(sam.post("/api/nodes", new).await.0, StatusCode::FORBIDDEN);
+    let (status, _) = admin.post("/api/nodes", new).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[sqlx::test]
@@ -552,45 +556,6 @@ async fn ports_are_allocated_per_node(db: PgPool) {
         sam.delete(&format!("{uri}/7001")).await,
         StatusCode::FORBIDDEN
     );
-}
-
-#[sqlx::test]
-async fn the_node_key_is_kept(db: PgPool) {
-    let admin = Client::admin(db.clone()).await;
-    let (_, first) = admin.get("/api/nodes/key").await;
-    let key = first["authorized_key"].as_str().unwrap();
-    assert!(
-        key.starts_with(r#"restrict,port-forwarding,command="false" ssh-ed25519 "#),
-        "{key}"
-    );
-    let restarted = Client {
-        token: admin.token.clone(),
-        ..Client::new(db).await
-    };
-    assert_eq!(restarted.get("/api/nodes/key").await.1, first);
-}
-
-#[sqlx::test]
-async fn nodes_that_do_not_work_are_not_added(db: PgPool) {
-    let admin = Client::admin(db).await;
-    let node = |name: &str, host: &str, port: u32, username: &str| json!({ "name": name, "host": host, "port": port, "username": username });
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port().into();
-    drop(closed);
-    for new in [
-        node("", "203.0.113.10", 22, "root"),
-        node("x", "", 22, "root"),
-        node("x", "-oProxyCommand=id", 22, "root"),
-        node("x", "a b", 22, "root"),
-        node("x", "203.0.113.10", 0, "root"),
-        node("x", "203.0.113.10", 22, "-root"),
-        // Valid, but nothing answers there.
-        node("x", "127.0.0.1", port, "root"),
-    ] {
-        let (status, _) = admin.post("/api/nodes", new.clone()).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{new}");
-    }
-    assert_eq!(admin.get("/api/nodes").await.1.as_array().unwrap().len(), 1);
 }
 
 /// Commits files to the repository that `.cargo/config.toml` uses in place of one on GitHub.
@@ -2788,6 +2753,132 @@ async fn people_choose_their_own_picture(db: PgPool) {
     assert_eq!(visitor.get(&picture).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(sam.delete(own).await, StatusCode::NO_CONTENT);
     assert_eq!(admin.get(&picture).await.0, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn new_versions_are_found(db: PgPool) {
+    let mut state = AppState::new(db.clone()).await.unwrap();
+    let newest = Arc::new(std::sync::Mutex::new("v0.0.1"));
+    let tag = newest.clone();
+    let release = get(move || async move {
+        Json(
+            json!({ "tag_name": *tag.lock().unwrap(), "html_url": "https://x.test", "body": "New" }),
+        )
+    });
+    let releases = site(Router::new().route("/latest", release)).await;
+    state.sites = Arc::new(Sites {
+        releases: format!("{releases}/latest"),
+        ..Sites::default()
+    });
+    let admin = Client::with(&state).set_up().await;
+    let (uri, look) = ("/api/update", "/api/update/check");
+    let (_, status) = admin.get(uri).await;
+    assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
+    for (tag, expected) in [
+        ("v0.0.1", StatusCode::NO_CONTENT),
+        ("nightly", StatusCode::BAD_GATEWAY),
+    ] {
+        *newest.lock().unwrap() = tag;
+        assert_eq!(admin.post(look, json!({})).await.0, expected, "{tag}");
+        assert_eq!(admin.get(uri).await.1["new"], Value::Null, "{tag}");
+        assert_eq!(admin.post(uri, json!({})).await.0, StatusCode::CONFLICT);
+    }
+    *newest.lock().unwrap() = "v99.0.0";
+    admin.post(look, json!({})).await;
+    let (_, status) = admin.get(uri).await;
+    assert_eq!(status["new"]["version"], "99.0.0");
+    // The tests don't run in a container of their own.
+    if status["problem"].is_string() {
+        let (status, _) = admin.post(uri, json!({})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    admin.post("/api/users", account("sam")).await;
+    let sam = admin.login("sam").await;
+    assert_eq!(sam.get(uri).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(sam.post(uri, json!({})).await.0, StatusCode::FORBIDDEN);
+}
+
+/// Something with a health check in place of the panel, because building that takes minutes.
+#[sqlx::test]
+async fn updates_replace_the_panel_or_are_undone(db: PgPool) {
+    AppState::new(db.clone()).await.unwrap();
+    let name = format!("volta-update-{}", std::process::id());
+    let build = |tag: &str, command: &str| {
+        shell(&format!(
+            "printf '%s\\n' 'FROM valkey/valkey:9-alpine' 'ENV KIND={tag}' 'ENTRYPOINT []' \
+             'HEALTHCHECK --interval=1s CMD test -e /tmp/ok' 'CMD {command}' \
+             | docker build -q -t {name}:{tag} -"
+        ));
+    };
+    build("old", "touch /tmp/ok; sleep 1000");
+    build("good", "touch /tmp/ok; sleep 1001");
+    build("bad", "echo it is broken; exit 3");
+    let inspect = |what: &str| shell(&format!("docker inspect -f '{what}' {name}"));
+    shell(&format!(
+        "docker tag {name}:old {name}:latest; docker network create {name}-a; \
+         docker network create {name}-b; \
+         docker create --init --name {name} --network {name}-a --network-alias panel -e MINE=yes \
+         -v {name}:/data --label com.example=1 --restart unless-stopped {name}:latest; \
+         docker network connect --alias other {name}-b {name}; docker start {name}"
+    ));
+    let options = db.connect_options();
+    let docker = bollard::Docker::connect_with_local_defaults().unwrap();
+    let database = options.get_database().unwrap().to_owned();
+    let replace = async |tag: &str| {
+        let id = inspect("{{.Id}}");
+        let image = format!("{name}:{tag}");
+        let work = voltadactyl::updates::replace(&docker, &options, id.trim(), &image);
+        timeout(Duration::from_secs(60), work).await.unwrap()
+    };
+    // Postgres can't copy a database that's in use.
+    db.close().await;
+
+    let error = replace("bad").await.unwrap_err();
+    assert!(error.contains("it is broken"), "{error}");
+    let looks = "{{.Config.Image}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}} \
+                 {{index .Config.Labels \"com.example\"}} {{json .Config.Env}} \
+                 {{range $name, $net := .NetworkSettings.Networks}}{{$name}} {{$net.Aliases}} {{end}}\
+                 {{range .Mounts}}{{.Name}}{{end}}";
+    let before = inspect(looks);
+    assert!(
+        before.contains("true") && before.contains("KIND=old"),
+        "{before}"
+    );
+    let db = PgPool::connect_with((*options).clone()).await.unwrap();
+    let said: String = sqlx::query_scalar("SELECT update_error FROM settings")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(said.contains("the old one is back"), "{said}");
+    db.close().await;
+
+    replace("good").await.unwrap();
+    let after = inspect(looks);
+    // Docker adds the short id to the names of a container.
+    assert_eq!(after, before.replace("KIND=old", "KIND=good"));
+    let id = |image: &str| {
+        shell(&format!(
+            "docker image inspect -f '{{{{.Id}}}}' {name}:{image}"
+        ))
+    };
+    assert_eq!(id("latest"), id("good"));
+    let db = PgPool::connect_with((*options).clone()).await.unwrap();
+    let old: String = sqlx::query_scalar("SELECT old_image FROM settings")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(old, id("old").trim());
+    shell(&format!(
+        "docker rm -fv {name}; docker volume rm {name}; docker network rm {name}-a {name}-b; \
+         docker rmi -f {name}:old {name}:good {name}:bad {name}:latest"
+    ));
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE \"before_update_{database}\""
+    )))
+    .execute(&db)
+    .await
+    .unwrap();
 }
 
 const JAR: &[u8] = b"PK\x03\x04 a jar";

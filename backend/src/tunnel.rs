@@ -1,4 +1,5 @@
-//! Reaches Docker on other servers, by forwarding its socket over SSH.
+//! Reaches Docker on other servers, by forwarding its socket over SSH. Only nodes that were added
+//! before all new ones got Wings still use this.
 
 use std::{
     fs::{self, Permissions},
@@ -24,14 +25,13 @@ pub struct Address {
     pub host: String,
     pub port: i32,
     pub username: String,
-    /// The server's identity. Empty the first time, when any identity is accepted.
+    /// What the server identified itself with when it was added.
     pub known_hosts: String,
 }
 
 /// A connection to a node's Docker, which lasts until this is dropped.
 pub struct Tunnel {
     pub docker: Docker,
-    pub known_hosts: String,
     ssh: Child,
     /// Where the node's Docker is on this server.
     pub socket: PathBuf,
@@ -56,7 +56,6 @@ impl Drop for Tunnel {
 /// The panel's SSH key, in a folder that only the backend can open.
 struct Keys {
     folder: PathBuf,
-    public: String,
 }
 
 #[derive(Default)]
@@ -65,10 +64,6 @@ pub struct Tunnels {
 }
 
 impl Tunnels {
-    pub async fn public_key(&self, db: &PgPool) -> Result<&str, ApiError> {
-        Ok(&self.keys(db).await?.public)
-    }
-
     async fn keys(&self, db: &PgPool) -> Result<&Keys, ApiError> {
         self.keys.get_or_try_init(|| load_keys(db)).await
     }
@@ -91,24 +86,14 @@ async fn load_keys(db: &PgPool) -> Result<Keys, ApiError> {
         .create(&folder)
         .map_err(ApiError::internal)?;
 
-    let select = "SELECT private_key, public_key FROM ssh_key";
-    let mut saved: Option<(Sealed, String)> = sqlx::query_as(select).fetch_optional(db).await?;
-    if saved.is_none() {
-        let (private, public) = generate(&folder).await.map_err(ApiError::internal)?;
-        sqlx::query(
-            "INSERT INTO ssh_key (private_key, public_key) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        )
-        .bind(Sealed(private))
-        .bind(public)
-        .execute(db)
+    let saved: Option<Sealed> = sqlx::query_scalar("SELECT private_key FROM ssh_key")
+        .fetch_optional(db)
         .await?;
-        saved = sqlx::query_as(select).fetch_optional(db).await?;
-    }
-    let (private, public) = saved.ok_or(ApiError::internal("no SSH key"))?;
+    let private = saved.ok_or(ApiError::internal("no SSH key"))?;
     let path = folder.join("key");
     fs::write(&path, &*private).map_err(ApiError::internal)?;
     fs::set_permissions(&path, Permissions::from_mode(0o600)).map_err(ApiError::internal)?;
-    Ok(Keys { folder, public })
+    Ok(Keys { folder })
 }
 
 /// Makes a private key that isn't kept on disk.
@@ -118,10 +103,10 @@ pub async fn new_key() -> io::Result<String> {
     fs::DirBuilder::new().mode(0o700).create(&folder)?;
     let made = generate(&folder).await;
     fs::remove_dir(&folder)?;
-    Ok(made?.0)
+    made
 }
 
-async fn generate(folder: &Path) -> io::Result<(String, String)> {
+async fn generate(folder: &Path) -> io::Result<String> {
     let path = folder.join("new");
     let made = Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-C", "voltadactyl", "-f"])
@@ -132,14 +117,10 @@ async fn generate(folder: &Path) -> io::Result<(String, String)> {
     if !made.success() {
         return Err(io::Error::other("ssh-keygen failed"));
     }
-    let public = path.with_extension("pub");
-    let pair = (
-        fs::read_to_string(&path)?,
-        fs::read_to_string(&public)?.trim().to_owned(),
-    );
+    let key = fs::read_to_string(&path)?;
+    fs::remove_file(path.with_extension("pub"))?;
     fs::remove_file(path)?;
-    fs::remove_file(public)?;
-    Ok(pair)
+    Ok(key)
 }
 
 async fn dial(folder: &Path, address: &Address) -> io::Result<Result<Tunnel, String>> {
@@ -147,11 +128,6 @@ async fn dial(folder: &Path, address: &Address) -> io::Result<Result<Tunnel, Str
     let socket = folder.join(format!("{id}.sock"));
     let known_hosts = folder.join(format!("{id}.hosts"));
     fs::write(&known_hosts, &address.known_hosts)?;
-    let checking = if address.known_hosts.is_empty() {
-        "accept-new"
-    } else {
-        "yes"
-    };
 
     let mut ssh = Command::new("ssh")
         // Ignores any SSH settings of the machine this runs on.
@@ -160,7 +136,7 @@ async fn dial(folder: &Path, address: &Address) -> io::Result<Result<Tunnel, Str
         .args(["-o", "ConnectTimeout=8", "-o", "ExitOnForwardFailure=yes"])
         .args(["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"])
         .args(["-o", "LogLevel=ERROR"])
-        .args(["-o", &format!("StrictHostKeyChecking={checking}")])
+        .args(["-o", "StrictHostKeyChecking=yes"])
         .arg("-o")
         .arg(format!("UserKnownHostsFile={}", known_hosts.display()))
         .arg("-i")
@@ -190,7 +166,6 @@ async fn dial(folder: &Path, address: &Address) -> io::Result<Result<Tunnel, Str
         }
         sleep(Duration::from_millis(50)).await;
     }
-    let identity = fs::read_to_string(&known_hosts)?;
     let _ = fs::remove_file(&known_hosts);
 
     let docker = async {
@@ -201,7 +176,6 @@ async fn dial(folder: &Path, address: &Address) -> io::Result<Result<Tunnel, Str
     match timeout(Duration::from_secs(10), docker).await {
         Ok(Ok(docker)) => Ok(Ok(Tunnel {
             docker,
-            known_hosts: identity,
             ssh,
             socket,
         })),

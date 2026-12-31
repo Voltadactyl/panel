@@ -60,29 +60,17 @@ async function Nodes() {
         <div>
           <h1 className="wordmark text-4xl">Nodes</h1>
           <p className="mt-3 text-muted-foreground">
-            The servers your services run on. Nodes with Wings run the game
-            servers from eggs.
+            The servers your services run on. Other servers run the game servers
+            from eggs with Wings, and everything else runs on this one.
           </p>
         </div>
         {isAdmin && (
-          <div className="flex flex-wrap justify-end gap-2">
-            <Link
-              href="/admin/nodes/new/wings"
-              className={buttonVariants({
-                size: "lg",
-                variant: "outline",
-                className: "px-4",
-              })}
-            >
-              Add Wings node
-            </Link>
-            <Link
-              href="/admin/nodes/new"
-              className={buttonVariants({ size: "lg", className: "px-4" })}
-            >
-              Add node
-            </Link>
-          </div>
+          <Link
+            href="/admin/nodes/new"
+            className={buttonVariants({ size: "lg", className: "px-4" })}
+          >
+            Add node
+          </Link>
         )}
       </div>
       {result.ok ? (

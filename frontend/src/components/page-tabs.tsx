@@ -14,12 +14,14 @@ import {
   GameController03Icon,
   Globe02Icon,
   HardDriveIcon,
+  Layers01Icon,
   PuzzleIcon,
   Key01Icon,
   LockPasswordIcon,
   Mail01Icon,
   SecurityCheckIcon,
   Settings02Icon,
+  SystemUpdate01Icon,
   UserCircleIcon,
   UserMultipleIcon,
   Wrench01Icon,
@@ -115,12 +117,14 @@ const SERVICE_TABS: Tab[] = [
 
 const ADMIN_TABS: Tab[] = [
   { path: "", label: "General", icon: SecurityCheckIcon },
+  { path: "/services", label: "Services", icon: Layers01Icon },
   { path: "/nodes", label: "Nodes", icon: CloudServerIcon },
   { path: "/storage", label: "Storage", icon: HardDriveIcon },
   { path: "/registries", label: "Registries", icon: ContainerIcon },
   { path: "/domains", label: "Domains", icon: Globe02Icon },
   { path: "/eggs", label: "Eggs", icon: GameController03Icon },
   { path: "/activity", label: "Activity", icon: Activity01Icon },
+  { path: "/updates", label: "Updates", icon: SystemUpdate01Icon },
 ]
 
 const SETTINGS_TABS: Tab[] = [

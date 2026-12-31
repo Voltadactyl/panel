@@ -110,7 +110,6 @@ function Accounts({
                   className="size-10"
                 />
                 <div className="min-w-0">
-                  {" "}
                   <span className="font-semibold">
                     {`${account.first_name} ${account.last_name}`.trim() ||
                       account.username}
@@ -125,7 +124,7 @@ function Accounts({
                     {account.email}
                   </span>
                 </div>
-              </div>{" "}
+              </div>
             </TableCell>
             <TableCell className="hidden whitespace-normal break-all sm:table-cell">
               {account.email ?? "None"}

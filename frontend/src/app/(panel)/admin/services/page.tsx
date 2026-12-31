@@ -1,0 +1,49 @@
+import type { Metadata } from "next"
+import { Suspense } from "react"
+
+import { AddService } from "@/components/add-service"
+import { AutoRefresh } from "@/components/auto-refresh"
+import { LoadError } from "@/components/load-error"
+import { ServiceTable } from "@/components/service-table"
+import type { Service, Template } from "@/lib/api"
+import { authedApi } from "@/lib/session"
+
+export const metadata: Metadata = { title: "All services" }
+
+export default function AdminServicesPage() {
+  return (
+    <>
+      <h1 className="wordmark mb-3 text-4xl">All services</h1>
+      <p className="mb-8 max-w-xl text-muted-foreground">
+        Only admins can add services. Give other people access on the
+        service&apos;s Users page.
+      </p>
+      <Suspense
+        fallback={<p className="text-muted-foreground">Loading services…</p>}
+      >
+        <Services />
+      </Suspense>
+    </>
+  )
+}
+
+async function Services() {
+  const [services, templates] = await Promise.all([
+    authedApi<Service[]>("/services"),
+    authedApi<Template[]>("/templates"),
+  ])
+  if (!templates.ok) return <LoadError message={templates.error} />
+  if (!services.ok) return <LoadError message={services.error} />
+
+  return (
+    <>
+      <AddService templates={templates.data} />
+      <AutoRefresh seconds={5} />
+      {services.data.length > 0 && (
+        <div className="mt-10">
+          <ServiceTable services={services.data} />
+        </div>
+      )}
+    </>
+  )
+}
