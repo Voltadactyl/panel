@@ -62,18 +62,27 @@ function CurrentServicesLink() {
   return (
     <ServicesLink
       current={pathname === "/" || pathname.startsWith("/services/")}
+      // The tabs below have a line of their own.
+      hasLine={pathname === "/"}
     />
   )
 }
 
-function ServicesLink({ current = false }: { current?: boolean }) {
+function ServicesLink({
+  current = false,
+  hasLine = false,
+}: {
+  current?: boolean
+  hasLine?: boolean
+}) {
   return (
     <Link
       href="/"
       aria-current={current ? "page" : undefined}
       className={cn(
         "flex items-center gap-2 border-y-4 border-transparent px-3 text-sm font-medium text-bone/75 outline-none hover:text-bone focus-visible:ring-3 focus-visible:ring-bone focus-visible:ring-inset",
-        current && "border-b-[#f0673b] text-bone"
+        current && "text-bone",
+        hasLine && "border-b-[#f0673b]"
       )}
     >
       <Icon icon={DashboardSquare01Icon} className="hidden size-5 sm:block" />

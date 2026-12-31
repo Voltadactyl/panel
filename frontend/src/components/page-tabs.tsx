@@ -3,6 +3,7 @@
 import {
   Activity01Icon,
   ArchiveIcon,
+  ArrowDown01Icon,
   ChartLineData01Icon,
   Clock01Icon,
   CloudServerIcon,
@@ -29,6 +30,12 @@ import { usePathname } from "next/navigation"
 import { useEffect, useRef } from "react"
 
 import { Icon } from "@/components/icon"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import type { Permission, ServiceDetails } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
@@ -38,7 +45,12 @@ type Tab = {
   icon: IconSvgElement
   /** What someone needs to be allowed to do. */
   need?: Permission | "admin"
+  /** Goes in the "More" menu if there are too many tabs. */
+  extra?: boolean
 }
+
+/** How many tabs fit next to each other on a normal screen. */
+const MOST = 9
 
 const SERVICE_TABS: Tab[] = [
   {
@@ -57,6 +69,7 @@ const SERVICE_TABS: Tab[] = [
     path: "/usage",
     label: "Usage",
     icon: ChartLineData01Icon,
+    extra: true,
     need: "console",
   },
   { path: "/files", label: "Files", icon: Folder01Icon, need: "files" },
@@ -72,18 +85,32 @@ const SERVICE_TABS: Tab[] = [
     path: "/databases",
     label: "Databases",
     icon: DatabaseIcon,
+    extra: true,
     need: "databases",
   },
   { path: "/network", label: "Network", icon: Globe02Icon, need: "admin" },
-  { path: "/users", label: "Users", icon: UserMultipleIcon, need: "admin" },
+  {
+    path: "/users",
+    label: "Users",
+    icon: UserMultipleIcon,
+    extra: true,
+    need: "admin",
+  },
   {
     path: "/activity",
     label: "Activity",
     icon: Activity01Icon,
+    extra: true,
     need: "activity",
   },
   { path: "/settings", label: "Settings", icon: Settings02Icon, need: "admin" },
-  { path: "/manage", label: "Manage", icon: Wrench01Icon, need: "admin" },
+  {
+    path: "/manage",
+    label: "Manage",
+    icon: Wrench01Icon,
+    extra: true,
+    need: "admin",
+  },
 ]
 
 const ADMIN_TABS: Tab[] = [
@@ -145,10 +172,13 @@ function Tabs({
   tabs: Tab[]
 }) {
   const pathname = usePathname()
-  // All of a game server's tabs only fit on a normal screen if they're smaller.
-  const isDense = tabs.length > 8
-  const isFull = tabs.length > 12
   const list = useRef<HTMLDivElement>(null)
+  const isCurrent = ({ path }: Tab) =>
+    pathname === base + path ||
+    (path !== "" && pathname.startsWith(`${base}${path}/`))
+  const isLong = tabs.length > MOST
+  const more = isLong ? tabs.filter(({ extra }) => extra) : []
+  const opened = more.find(isCurrent)
 
   // They don't all fit on a phone.
   useEffect(() => {
@@ -163,35 +193,65 @@ function Tabs({
       aria-label={label}
       className="border-b bg-white text-ink dark:bg-card dark:text-foreground"
     >
-      <div
-        ref={list}
-        className={cn(
-          "mx-auto flex max-w-5xl overflow-x-auto [scrollbar-width:none]",
-          isFull ? "px-3" : isDense ? "px-3 sm:px-6" : "px-2 sm:px-5"
-        )}
-      >
-        {tabs.map(({ path, label, icon }) => {
-          const href = base + path
-          const current =
-            pathname === href || (path && pathname.startsWith(`${href}/`))
-          return (
-            <Link
-              key={path}
-              href={href}
-              aria-current={current ? "page" : undefined}
+      <div className="mx-auto flex max-w-5xl px-2 sm:px-5">
+        <div
+          ref={list}
+          className="flex min-w-0 overflow-x-auto [scrollbar-width:none]"
+        >
+          {tabs
+            .filter((tab) => !more.includes(tab))
+            .map((tab) => (
+              <Link
+                key={tab.path}
+                href={base + tab.path}
+                aria-current={isCurrent(tab) ? "page" : undefined}
+                className={cn(TAB, isCurrent(tab) && CURRENT)}
+              >
+                <Icon icon={tab.icon} className="size-5" />
+                {tab.label}
+              </Link>
+            ))}
+        </div>
+        {more.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label={opened ? `${opened.label}, more` : "More"}
               className={cn(
-                "flex h-13 shrink-0 items-center border-y-3 border-transparent font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset",
-                isDense ? "gap-1 px-1.5 text-[13px]" : "gap-2 px-3 text-sm",
-                isFull && "sm:px-1",
-                current && "border-b-primary text-foreground"
+                TAB,
+                "ml-auto data-popup-open:text-foreground",
+                opened && CURRENT
               )}
             >
-              <Icon icon={icon} className={isDense ? "size-4" : "size-5"} />
-              {label}
-            </Link>
-          )
-        })}
+              {opened?.label ?? "More"}
+              <Icon icon={ArrowDown01Icon} className="size-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48 p-1.5">
+              {more.map((tab) => (
+                <DropdownMenuItem
+                  key={tab.path}
+                  className={cn(
+                    "cursor-pointer gap-2.5 px-3 py-2",
+                    tab === opened && "font-semibold"
+                  )}
+                  render={
+                    <Link
+                      href={base + tab.path}
+                      aria-current={tab === opened ? "page" : undefined}
+                    />
+                  }
+                >
+                  <Icon icon={tab.icon} className="size-5" />
+                  {tab.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
     </nav>
   )
 }
+
+const TAB =
+  "flex h-13 shrink-0 cursor-pointer items-center gap-2 border-y-3 border-transparent px-2.5 text-sm font-medium text-muted-foreground outline-none hover:border-b-border focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset"
+const CURRENT = "border-b-primary text-foreground hover:border-b-primary"
