@@ -1,6 +1,6 @@
 import { expect, test } from "vitest"
 
-import { describeCron, toCron } from "./schedule"
+import { describeCron, describeStep, fromCron, toCron } from "./schedule"
 
 test("choices become cron fields and back", () => {
   const time = "04:05"
@@ -16,5 +16,17 @@ test("choices become cron fields and back", () => {
   ] as const) {
     expect(toCron(values)).toBe(cron)
     expect(describeCron(cron)).toBe(text)
+    expect(toCron(fromCron(cron) as Record<string, string>)).toBe(cron)
   }
+})
+
+test("steps say what they do", () => {
+  const wait = (seconds: number) => describeStep({ action: "wait", seconds })
+  expect(wait(1)).toBe("Wait 1 second")
+  expect(wait(90)).toBe("Wait 90 seconds")
+  expect(wait(300)).toBe("Wait 5 minutes")
+  expect(wait(3600)).toBe("Wait 1 hour")
+  expect(describeStep({ action: "command", command: "say hi" })).toBe(
+    "Send say hi"
+  )
 })

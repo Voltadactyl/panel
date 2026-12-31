@@ -497,7 +497,7 @@ fn service_schedules() -> Router<AppState> {
         )
         .route(
             "/api/services/{id}/schedules/{schedule}",
-            delete(schedules::remove),
+            put(schedules::update).delete(schedules::remove),
         )
 }
 

@@ -127,6 +127,27 @@ impl Runtime {
     }
 }
 
+impl Runtime {
+    /// Waits while something else happens to a service, but not forever.
+    pub async fn wait_until_free(&self, id: i64) {
+        let is_busy = || matches!(self.work().get(&id), Some(Work::Busy(_)));
+        let free = async {
+            while is_busy() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        };
+        let _ = timeout(Duration::from_secs(60 * 60), free).await;
+    }
+
+    /// Why the last thing that happened to a service failed, if it did.
+    pub fn failure(&self, id: i64) -> Option<String> {
+        match self.work().get(&id) {
+            Some(Work::Failed(reason)) => Some(reason.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// Releases the service when dropped.
 pub struct Claim {
     runtime: Arc<Runtime>,

@@ -284,7 +284,10 @@ impl Tool {
                 required.push(*name);
                 name
             });
-            let about = json!({ "type": kind, "description": description });
+            let mut about = json!({ "type": kind, "description": description });
+            if *kind == "array" {
+                about["items"] = json!({ "type": "object" });
+            }
             properties.insert(name.into(), about);
         }
         json!({
@@ -360,8 +363,8 @@ fn tools() -> Vec<Tool> {
             SERVICE,
             ("cron", "string", "Five cron fields, such as 30 4 * * 1 for every Monday at 4:30"),
             ("timezone?", "string", "Such as Europe/Amsterdam. UTC if left out."),
-            ("action", "string", "start, stop, restart, backup or command"),
-            ("command?", "string", "What to send to a game server, for the action command"),
+            ("steps", "array", "Up to 20 steps that it does in this order, each with an action: start, stop, restart, backup, command (with the text for a game server in command) or wait (with seconds). Such as [{\"action\": \"command\", \"command\": \"say Restarting in 5 minutes\"}, {\"action\": \"wait\", \"seconds\": 300}, {\"action\": \"restart\"}]"),
+            ("keep_going?", "boolean", "Whether it goes on after a step that failed. False if left out."),
         ]),
         tool("remove_schedule", Changes, "Removes a schedule.", &[
             SERVICE,

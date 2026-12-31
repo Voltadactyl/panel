@@ -211,13 +211,21 @@ export type Databases = {
 }
 
 /** Something the panel does with a service at certain times. */
+/** One of the things that a schedule does. */
+export type Step =
+  | { action: "start" | "stop" | "restart" | "backup" }
+  | { action: "command"; command: string }
+  | { action: "wait"; seconds: number }
+
 export type Schedule = {
   id: number
   cron: string
   timezone: string
-  action: "start" | "stop" | "restart" | "command" | "backup"
-  /** What to send, for the action "command". */
-  command: string | null
+  steps: Step[]
+  /** Whether it goes on after a step that failed. */
+  keep_going: boolean
+  /** The step it's at, counted from 0. Nothing while it isn't running. */
+  step: number | null
   last_run_at: number | null
   last_error: string | null
 }

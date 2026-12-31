@@ -17,6 +17,7 @@ export function ActionForm({
   submitLabel,
   savedMessage,
   onSuccess,
+  onCancel,
   className,
   children,
 }: {
@@ -24,6 +25,8 @@ export function ActionForm({
   submitLabel: string
   savedMessage?: string
   onSuccess?: () => void
+  /** Adds a button that leaves the form without saving. */
+  onCancel?: () => void
   className?: string
   children: React.ReactNode
 }) {
@@ -48,6 +51,11 @@ export function ActionForm({
         <Button type="submit" size="lg" className="px-4" disabled={pending}>
           {submitLabel}
         </Button>
+        {onCancel && (
+          <Button type="button" variant="outline" size="lg" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
         <p role="status" className="text-sm text-muted-foreground">
           {state.saved && !pending && savedMessage}
         </p>

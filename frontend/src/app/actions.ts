@@ -16,6 +16,7 @@ import {
   type Players,
   type Property,
   type Result,
+  type Step,
 } from "@/lib/api"
 import { toCron } from "@/lib/schedule"
 import {
@@ -346,19 +347,25 @@ export async function changePlayer(
   return result.ok ? { answer: result.data.text } : { error: result.error }
 }
 
-export async function addSchedule(
+/** Adds a schedule, or changes the one with this id. */
+export async function saveSchedule(
   id: number,
+  schedule: number | null,
+  steps: Step[],
   form: FormData
 ): Promise<FormState> {
   const values = read(form)
   const body = {
     cron: toCron(values),
     timezone: values.timezone,
-    action: values.action,
-    command: values.command,
+    steps,
+    keep_going: values.keep_going === "on",
   }
   const path = `/services/${Number(id)}/schedules`
-  return finish(await authedApi(path, { method: "POST", body }), values)
+  const result = schedule
+    ? await authedApi(`${path}/${Number(schedule)}`, { method: "PUT", body })
+    : await authedApi(path, { method: "POST", body })
+  return finish(result, values)
 }
 
 export async function removeSchedule(

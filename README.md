@@ -76,7 +76,7 @@ Admins can add PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Valkey, Adminer, Upti
 - **Game server names:** add a domain that uses Cloudflare under **Admin**, **Domains**, and every new game server gets a name on it, such as `smp.example.com`. The panel makes the DNS records and keeps them up to date. A server can also use someone's own domain, such as `play.example.net`: set it on its **Network** page, which then shows which DNS records to add. Only Minecraft: Java Edition finds the port by itself. For other games, players also enter the port.
 - **Public ports:** any service can also have a port that's open to the whole internet, without HTTPS. Without a domain or a public port, a service is private.
 - **Databases:** a service can get its own databases, with their own user, on a PostgreSQL, MySQL or MariaDB service of the same node. Add them on its **Databases** page.
-- **Schedules:** the panel can start, stop, restart or back up a service, or send a game server a command, every hour, day or week or at other times with cron.
+- **Schedules:** the panel can start, stop, restart or back up a service, or send a game server a command, every hour, day or week or at other times with cron. A schedule can have several steps with waits in between: warn players, wait 5 minutes, back up, then restart. A time is skipped if the schedule is still busy with the last one.
 - **Suspend and reinstall:** a suspended service can't run, but keeps its data. Reinstalling deletes its data and keeps its settings, passwords and backups.
 - **Data:** removing a service permanently deletes its data and its backups.
 
@@ -114,7 +114,7 @@ curl https://panel.example.com/api/services -H "Authorization: Bearer volta_..."
 | `GET /api/services/{id}/files/content?path=/data/a.zip` | Downloads a file. `POST` saves the request's body as one. |
 | `POST /api/services/{id}/move` | Moves it, such as `{"node_id": 2, "public_port": 25565}` |
 | `POST /api/services/{id}/databases` | Adds a database, such as `{"host_id": 3, "name": "luckperms"}`. `GET` lists them with their passwords. |
-| `POST /api/services/{id}/schedules` | Adds a schedule, such as `{"cron": "0 4 * * *", "timezone": "Europe/Amsterdam", "action": "restart"}`. `GET` lists them. |
+| `POST /api/services/{id}/schedules` | Adds a schedule, such as `{"cron": "0 4 * * *", "timezone": "Europe/Amsterdam", "action": "restart"}`. For several steps, send `"steps": [{"action": "command", "command": "say Restarting soon"}, {"action": "wait", "seconds": 300}, {"action": "restart"}]` instead of `action`. `GET` lists them, and `PUT .../schedules/{schedule}` replaces one. |
 | `POST /api/services/{id}/backups` | Makes a backup. `GET` lists them, and `GET /api/services/{id}/backups/{backup}` downloads one. |
 | `PUT /api/services/{id}/settings` | Sets its limits, such as `{"memory_mb": 512, "cpus": 1, "disk_mb": 2000}`. Limits you leave out are removed. |
 | `DELETE /api/services/{id}` | Removes it with all of its data |

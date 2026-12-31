@@ -1374,6 +1374,146 @@ async fn schedules_run_by_themselves(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn schedules_do_several_steps(db: PgPool) {
+    build_game_images();
+    let state = AppState::new(db.clone()).await.unwrap();
+    let admin = Client::with(&state).set_up().await;
+    let ports = json!({ "ports": "24586" });
+    let (_, nodes) = admin.get("/api/nodes").await;
+    let node = format!("/api/nodes/{}/allocations", nodes[0]["id"]);
+    admin.post(&node, ports).await;
+    let import = json!({ "egg": game_egg().to_string() });
+    let (_, egg) = admin.post("/api/eggs", import).await;
+    let new = json!({
+        "name": "steps", "template": format!("egg-{}", egg["id"]), "public_port": 24586,
+        "memory_mb": 128, "accept_eula": true, "settings": { "NAME": "Steps" },
+    });
+    let (status, created) = admin.post("/api/services", new).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let uri = format!("/api/services/{}", created["id"]);
+    let schedules = format!("{uri}/schedules");
+    wait_for(&admin, &uri, "running").await;
+
+    let say = |text: &str| json!({ "action": "command", "command": text });
+    let wait = |seconds: u32| json!({ "action": "wait", "seconds": seconds });
+    let stop = json!({ "action": "stop" });
+    let steps = |steps: Value| json!({ "cron": "* * * * *", "steps": steps });
+    for wrong in [
+        json!([]),
+        json!([stop, wait(5)]),
+        json!([wait(0), stop]),
+        json!([wait(90_000), stop]),
+        json!([{ "action": "wait" }, stop]),
+        json!(vec![stop.clone(); 21]),
+    ] {
+        let (status, body) = admin.post(&schedules, steps(wrong)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    let all =
+        json!([say(" Restarting soon "), wait(2), { "action": "backup" }, { "action": "restart" }]);
+    let (status, body) = admin.post(&schedules, steps(all)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let one = format!("{schedules}/{}", body["id"]);
+
+    let watcher = tokio::spawn(watch_schedules(state.clone()));
+    let mut seen = Vec::new();
+    let ended = async |seen: &mut Vec<i64>| {
+        loop {
+            let (_, list) = admin.get(&schedules).await;
+            match list[0]["step"].as_i64() {
+                Some(step) if seen.last() != Some(&step) => seen.push(step),
+                None if list[0]["last_run_at"].is_i64() => return list[0].clone(),
+                _ => {}
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let done = timeout(Duration::from_secs(60), ended(&mut seen))
+        .await
+        .unwrap();
+    watcher.abort();
+    assert_eq!(done["last_error"], Value::Null);
+    assert_eq!(done["steps"][0], say("Restarting soon"));
+    assert!(seen.contains(&1) && seen.contains(&3), "{seen:?}");
+    let (_, activity) = admin.get("/api/activity").await;
+    let did: Vec<_> = activity["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(3)
+        .collect();
+    let did: Vec<_> = did.iter().map(|entry| entry["action"].clone()).collect();
+    assert_eq!(did, ["Restarted service", "Backed up", "Ran command"]);
+    let (_, details) = admin.get(&uri).await;
+    assert_eq!(details["status"], "running");
+
+    // It goes on where it was when the panel stopped, and after steps that fail if it should.
+    let mut next = steps(json!([stop, wait(3600), say("anyone?"), { "action": "start" }]));
+    next["keep_going"] = true.into();
+    assert_eq!(admin.put(&one, next).await.0, StatusCode::NO_CONTENT);
+    let cut = |step: i32, ago: i32| {
+        let db = db.clone();
+        async move {
+            sqlx::query("UPDATE schedules SET step = $1, step_at = now() - make_interval(secs => $2), cron = '0 0 30 2 *'")
+                .bind(step).bind(f64::from(ago)).execute(&db).await.unwrap();
+        }
+    };
+    let run = async || {
+        let watcher = tokio::spawn(watch_schedules(state.clone()));
+        let done = timeout(Duration::from_secs(30), ended(&mut Vec::new()))
+            .await
+            .unwrap();
+        watcher.abort();
+        done["last_error"].clone()
+    };
+    admin.post(&format!("{uri}/stop"), json!({})).await;
+    cut(1, 5).await;
+    assert_eq!(run().await, "Step 3: It isn't running. Start it first.");
+    assert_eq!(admin.get(&uri).await.1["status"], "running");
+    // But not hours later.
+    cut(0, 7200).await;
+    assert_eq!(run().await, "The panel was off for too long while it ran.");
+    assert_eq!(admin.get(&uri).await.1["status"], "running");
+
+    // Without that, the rest is skipped.
+    let next =
+        steps(json!([{ "action": "start" }, say("one"), stop, say("two"), { "action": "start" }]));
+    assert_eq!(
+        admin.put(&one, next.clone()).await.0,
+        StatusCode::NO_CONTENT
+    );
+    cut(0, 0).await;
+    assert_eq!(run().await, "Step 4: It isn't running. Start it first.");
+    assert_eq!(admin.get(&uri).await.1["status"], "stopped");
+
+    assert_eq!(admin.delete(&one).await, StatusCode::NO_CONTENT);
+    assert_eq!(admin.put(&one, next).await.0, StatusCode::NOT_FOUND);
+    remove(&admin, &uri).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn schedules_from_before_steps_keep_working(db: PgPool) {
+    sqlx::migrate!().run_to(27, &db).await.unwrap();
+    sqlx::query(
+        "WITH node AS (SELECT id FROM nodes LIMIT 1), service AS (
+             INSERT INTO services (name, image, port, container, node_id)
+             SELECT 'web', 'nginx', 80, 'web', id FROM node RETURNING id
+         )
+         INSERT INTO schedules (service_id, cron, timezone, action, command)
+         SELECT id, '0 4 * * *', 'UTC', action, command FROM service,
+             (VALUES ('stop', NULL), ('command', 'say hi')) AS old (action, command)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let admin = Client::admin(db).await;
+    let (_, list) = admin.get("/api/services/1/schedules").await;
+    assert_eq!(list[0]["steps"], json!([{ "action": "stop" }]));
+    let command = json!([{ "action": "command", "command": "say hi" }]);
+    assert_eq!(list[1]["steps"], command);
+}
+
+#[sqlx::test]
 async fn assistants_manage_services_over_mcp(db: PgPool) {
     let admin = Client::admin(db).await;
     let key = async |read_only: bool| {
@@ -2019,6 +2159,14 @@ async fn members_only_do_what_they_may(db: PgPool) {
     let new = json!({ "username": "sam", "permissions": ["schedules", "power", "activity"] });
     admin.put(members, new).await;
     assert_eq!(sam.post(schedules, stop).await.0, StatusCode::CREATED);
+    let steps = json!([{ "action": "stop" }, { "action": "backup" }]);
+    let more = json!({ "cron": "0 4 * * *", "steps": steps });
+    assert_eq!(
+        sam.post(schedules, more.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let one = "/api/services/1/schedules/1";
+    assert_eq!(sam.put(one, more).await.0, StatusCode::FORBIDDEN);
     let (_, list) = admin.get(members).await;
     assert_eq!(
         list[0]["permissions"],
@@ -3508,7 +3656,11 @@ async fn earlier_versions_can_run_again(db: PgPool) {
     assert_eq!(service["status"], "running", "{service}");
     assert_eq!(service["source"]["recipe"], "website");
     let page = async |path: &str| {
-        let command = format!("wget -qO- http://127.0.0.1:8080/{path} 2>&1");
+        // The web server may need a moment after its container started.
+        let command = format!(
+            "for i in $(seq 20); do page=$(wget -qO- http://127.0.0.1:8080/{path} 2>&1); \
+             case $page in *refused*) sleep 0.5;; *) break;; esac; done; printf %s \"$page\""
+        );
         run_in(&db, &body["id"], &command).await
     };
     assert_eq!(page("").await, "one");
