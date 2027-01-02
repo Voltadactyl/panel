@@ -1,5 +1,7 @@
 "use client"
 
+import { message } from "@/lib/i18n"
+import { useTranslate } from "@tolgee/react"
 import { Delete02Icon } from "@hugeicons/core-free-icons"
 import { useState, useTransition } from "react"
 
@@ -18,6 +20,30 @@ import {
 import { Icon } from "@/components/icon"
 import { Button } from "@/components/ui/button"
 
+/** What the button says, its name for screen readers, and the question. */
+const VERBS = {
+  Remove: [
+    message("Remove"),
+    message("Remove {name}"),
+    message("Remove {name}?"),
+  ],
+  Reinstall: [
+    message("Reinstall"),
+    message("Reinstall {name}"),
+    message("Reinstall {name}?"),
+  ],
+  Restore: [
+    message("Restore"),
+    message("Restore {name}"),
+    message("Restore {name}?"),
+  ],
+  Install: [
+    message("Install"),
+    message("Install {name}"),
+    message("Install {name}?"),
+  ],
+}
+
 /** A button that asks before it does something that can't be undone. */
 export function RemoveButton({
   name,
@@ -33,12 +59,15 @@ export function RemoveButton({
   action: () => Promise<FormState>
   label: string
   description: string
-  verb?: "Remove" | "Reinstall" | "Restore" | "Install"
+  verb?: keyof typeof VERBS
   /** Shows the verb instead of only a bin. */
   asText?: boolean
   isDestructive?: boolean
   disabled?: boolean
 }) {
+  const { t } = useTranslate()
+  const [short, labelled, question] = VERBS[verb]
+
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
   const [pending, startTransition] = useTransition()
@@ -64,26 +93,24 @@ export function RemoveButton({
           asText ? (
             <Button
               variant={isDestructive ? "destructive" : "outline"}
-              aria-label={`${verb} ${name}`}
+              aria-label={t(labelled, { name })}
               disabled={disabled}
             />
           ) : (
             <Button
               variant="ghost"
               size="icon"
-              aria-label={`Remove ${name}`}
+              aria-label={t(labelled, { name })}
               disabled={disabled}
             />
           )
         }
       >
-        {asText ? verb : <Icon icon={Delete02Icon} />}
+        {asText ? t(short) : <Icon icon={Delete02Icon} />}
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>
-            {verb} {name}?
-          </AlertDialogTitle>
+          <AlertDialogTitle>{t(question, { name })}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         {error && (
@@ -92,13 +119,13 @@ export function RemoveButton({
           </p>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
           <AlertDialogAction
             variant={isDestructive ? "destructive" : "default"}
             onClick={remove}
             disabled={pending}
           >
-            {pending ? `${verb.replace(/e$/, "")}ing…` : label}
+            {pending ? t("One moment…") : label}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

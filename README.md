@@ -23,6 +23,7 @@ Open the panel right away, because the first account becomes the admin. **An adm
 - [Nodes](docs/nodes.md): game servers on other servers, with Wings
 - [API](docs/api.md), also for AI assistants
 - [Dokploy](docs/dokploy.md)
+- [Translations](docs/translations.md), with Tolgee
 
 ## Development
 

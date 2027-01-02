@@ -1,3 +1,4 @@
+import { getTranslate } from "@/lib/tolgee-server"
 import Link from "next/link"
 
 import { LoadError } from "@/components/load-error"
@@ -25,13 +26,15 @@ export async function ActivityList({
   page: string
   searchParams: Promise<{ before?: string }>
 }) {
+  const t = await getTranslate()
+
   const before = Number((await searchParams).before)
   const query = Number.isSafeInteger(before) ? `?before=${before}` : ""
   const activity = await authedApi<Activity>(`${source}${query}`)
   if (!activity.ok) return <LoadError message={activity.error} />
   const { entries, has_more } = activity.data
   if (!entries.length) {
-    return <p className="text-muted-foreground">Nothing yet.</p>
+    return <p className="text-muted-foreground">{t("Nothing yet.")}</p>
   }
 
   return (
@@ -39,9 +42,9 @@ export async function ActivityList({
       <Table className="text-base">
         <TableHeader>
           <TableRow className="hover:bg-transparent">
-            <TableHead className="pl-0">Time</TableHead>
-            <TableHead>Who</TableHead>
-            <TableHead className="pr-0">What</TableHead>
+            <TableHead className="pl-0">{t("Time")}</TableHead>
+            <TableHead>{t("Who")}</TableHead>
+            <TableHead className="pr-0">{t("What")}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -52,7 +55,9 @@ export async function ActivityList({
               </TableCell>
               <TableCell className="whitespace-normal break-words">
                 {username ?? (
-                  <span className="text-muted-foreground">The panel</span>
+                  <span className="text-muted-foreground">
+                    {t("The panel")}
+                  </span>
                 )}
               </TableCell>
               <TableCell className="pr-0 whitespace-normal wrap-anywhere">
@@ -62,10 +67,10 @@ export async function ActivityList({
           ))}
         </TableBody>
       </Table>
-      <nav aria-label="Pages" className="mt-6 flex gap-6 font-medium">
+      <nav aria-label={t("Pages")} className="mt-6 flex gap-6 font-medium">
         {query && (
           <Link href={page} className="underline underline-offset-4">
-            Newest
+            {t("Newest")}
           </Link>
         )}
         {has_more && (
@@ -73,7 +78,7 @@ export async function ActivityList({
             href={`${page}?before=${entries[entries.length - 1].id}`}
             className="underline underline-offset-4"
           >
-            Older
+            {t("Older")}
           </Link>
         )}
       </nav>

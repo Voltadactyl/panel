@@ -3,7 +3,7 @@ import { expect, test } from "vitest"
 import { findSettings } from "./settings"
 
 const titles = (query: string, isAdmin = true) =>
-  findSettings(query, isAdmin).map(({ title }) => title)
+  findSettings(query, isAdmin, (text) => text).map(({ title }) => title)
 
 test("settings are found by their title and by other words", () => {
   expect(titles("2fa")).toEqual(["Two-factor login"])

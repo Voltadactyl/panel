@@ -1,11 +1,18 @@
+import { getTranslate } from "@/lib/tolgee-server"
+import { message } from "@/lib/i18n"
 import { redirect } from "next/navigation"
 
 import { getSession } from "@/lib/session"
 
-const STEPS = ["Your account", "Email", "Confirm", "Who can join"]
+const STEPS = [
+  message("Your account"),
+  message("Email"),
+  message("Confirm"),
+  message("Who can join"),
+]
 
 /** The heading of a first-time setup page, with how far along it is. */
-export function SetupStep({
+export async function SetupStep({
   step,
   title,
   children,
@@ -14,9 +21,11 @@ export function SetupStep({
   title: string
   children: React.ReactNode
 }) {
+  const t = await getTranslate()
+
   return (
     <div className="mb-8">
-      <ol aria-label="Setup steps" className="mb-8 grid grid-cols-4 gap-2">
+      <ol aria-label={t("Setup steps")} className="mb-8 grid grid-cols-4 gap-2">
         {STEPS.map((name, index) => (
           <li
             key={name}
@@ -27,7 +36,7 @@ export function SetupStep({
                 : "border-t-4 border-border pt-2 text-xs text-muted-foreground"
             }
           >
-            {name}
+            {t(name)}
           </li>
         ))}
       </ol>

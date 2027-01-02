@@ -1,3 +1,5 @@
+import type { Translate } from "@/lib/i18n"
+import { getTranslate } from "@/lib/tolgee-server"
 import { removeMember, saveMember } from "@/app/actions"
 import { ActionForm, Choice, Field } from "@/components/action-form"
 import { Avatar } from "@/components/avatar"
@@ -6,13 +8,22 @@ import type { Member } from "@/lib/api"
 import { PERMISSIONS } from "@/lib/permissions"
 
 /** Who can use a service besides the admins, and for what. */
-export function Members({ id, members }: { id: number; members: Member[] }) {
+export async function Members({
+  id,
+  members,
+}: {
+  id: number
+  members: Member[]
+}) {
+  const t = await getTranslate()
+
   return (
     <section>
-      <h2 className="text-xl font-bold">Users</h2>
+      <h2 className="text-xl font-bold">{t("Users")}</h2>
       <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
-        People here can use this service without being an admin. Admins can
-        always use every service.
+        {t(
+          "People here can use this service without being an admin. Admins can always use every service."
+        )}
       </p>
       {members.length > 0 && (
         <ul className="mb-10 border-t">
@@ -38,20 +49,22 @@ export function Members({ id, members }: { id: number; members: Member[] }) {
                 <RemoveButton
                   name={member.username}
                   action={removeMember.bind(null, id, member.user_id)}
-                  label="Remove access"
-                  description="They can't see or use this service anymore. Their account stays."
+                  label={t("Remove access")}
+                  description={t(
+                    "They can't see or use this service anymore. Their account stays."
+                  )}
                 />
               </div>
               <details className="mt-1">
                 <summary className="cursor-pointer text-sm">
-                  {describe(member)}
+                  {describe(member, t)}
                 </summary>
                 <ActionForm
                   // Starts over with what's saved.
                   key={member.permissions.join()}
                   action={saveMember.bind(null, id)}
-                  submitLabel="Save access"
-                  savedMessage="Saved"
+                  submitLabel={t("Save access")}
+                  savedMessage={t("Saved")}
                   className="mt-4 mb-3"
                 >
                   <input
@@ -66,21 +79,21 @@ export function Members({ id, members }: { id: number; members: Member[] }) {
           ))}
         </ul>
       )}
-      <h3 className="mb-4 font-bold">Add someone</h3>
+      <h3 className="mb-4 font-bold">{t("Add someone")}</h3>
       <ActionForm
         action={saveMember.bind(null, id)}
-        submitLabel="Give access"
-        savedMessage="Added"
+        submitLabel={t("Give access")}
+        savedMessage={t("Added")}
       >
         <div className="max-w-md">
           <Field
-            label="Username or email"
+            label={t("Username or email")}
             name="username"
             required
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
-            hint="They need an account on this panel first."
+            hint={t("They need an account on this panel first.")}
           />
         </div>
         <Permissions chosen={["console", "power"]} />
@@ -89,25 +102,29 @@ export function Members({ id, members }: { id: number; members: Member[] }) {
   )
 }
 
-function describe({ permissions }: Member): string {
+function describe({ permissions }: Member, t: Translate): string {
   const labels = PERMISSIONS.filter(({ id }) => permissions.includes(id)).map(
-    ({ label }) => label
+    ({ label }) => t(label)
   )
-  return labels.join(", ") || "Can only see its status"
+  return labels.join(", ") || t("Can only see its status")
 }
 
-function Permissions({ chosen }: { chosen: string[] }) {
+async function Permissions({ chosen }: { chosen: string[] }) {
+  const t = await getTranslate()
+
   return (
     <fieldset className="grid max-w-3xl gap-x-8 gap-y-4 sm:grid-cols-2">
-      <legend className="mb-3 text-sm font-medium">What they can do</legend>
+      <legend className="mb-3 text-sm font-medium">
+        {t("What they can do")}
+      </legend>
       {PERMISSIONS.map(({ id, label, hint }) => (
         <Choice
           key={id}
           type="checkbox"
           name="permission"
           value={id}
-          label={label}
-          hint={hint}
+          label={t(label)}
+          hint={t(hint)}
           defaultChecked={chosen.includes(id)}
         />
       ))}

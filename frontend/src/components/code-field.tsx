@@ -1,3 +1,6 @@
+"use client"
+
+import { useTranslate } from "@tolgee/react"
 import { Field } from "@/components/action-form"
 
 /** For a code from an email or an app. */
@@ -10,9 +13,11 @@ export function CodeField({
   maxLength?: number
   autoFocus?: boolean
 }) {
+  const { t } = useTranslate()
+
   return (
     <Field
-      label="Code"
+      label={t("Code")}
       name="code"
       required
       inputMode={maxLength > 8 ? undefined : "numeric"}

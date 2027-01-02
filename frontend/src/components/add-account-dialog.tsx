@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useState } from "react"
 
 import { addAccount } from "@/app/actions"
@@ -16,24 +17,29 @@ import {
 } from "@/components/ui/dialog"
 
 export function AddAccountDialog() {
+  const { t } = useTranslate()
+
   const [open, setOpen] = useState(false)
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger render={<Button size="lg" className="px-4" />}>
-        Add account
+        {t("Add account")}
       </DialogTrigger>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="text-lg font-bold">Add account</DialogTitle>
+          <DialogTitle className="text-lg font-bold">
+            {t("Add account")}
+          </DialogTitle>
           <DialogDescription>
-            Members see how busy the server is, and only the services you add
-            them to.
+            {t(
+              "Members see how busy the server is, and only the services you add them to."
+            )}
           </DialogDescription>
         </DialogHeader>
         <ActionForm
           action={addAccount}
-          submitLabel="Add account"
+          submitLabel={t("Add account")}
           onSuccess={() => setOpen(false)}
         >
           <NewAccountFields />
@@ -41,8 +47,8 @@ export function AddAccountDialog() {
             type="checkbox"
             name="is_admin"
             value="on"
-            label="Admin"
-            hint="Can also manage services, accounts and panel settings"
+            label={t("Admin")}
+            hint={t("Can also manage services, accounts and panel settings")}
           />
         </ActionForm>
       </DialogContent>

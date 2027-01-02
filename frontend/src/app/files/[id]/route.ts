@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server"
 
+import { say } from "@/lib/request-language"
 import { SESSION_COOKIE } from "@/lib/session-cookie"
 
 type Context = { params: Promise<{ id: string }> }
@@ -8,7 +9,8 @@ type Context = { params: Promise<{ id: string }> }
 async function pass(request: NextRequest, { params }: Context) {
   const id = Number((await params).id)
   const token = request.cookies.get(SESSION_COOKIE)?.value
-  if (!token) return Response.json({ error: "Log in first." }, { status: 401 })
+  if (!token)
+    return Response.json({ error: await say("Log in first.") }, { status: 401 })
 
   const base = process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"
   const query = new URLSearchParams({
@@ -30,9 +32,14 @@ async function pass(request: NextRequest, { params }: Context) {
     )
   } catch {
     return Response.json(
-      { error: "The transfer was cut short." },
+      { error: await say("The transfer was cut short.") },
       { status: 502 }
     )
+  }
+  if (!response.ok) {
+    const answer = await response.json().catch(() => null)
+    const error = await say(answer?.error ?? "The transfer was cut short.")
+    return Response.json({ error }, { status: response.status })
   }
   const headers = new Headers({ "X-Content-Type-Options": "nosniff" })
   for (const name of ["Content-Type", "Content-Disposition"]) {
@@ -49,7 +56,10 @@ export async function POST(request: NextRequest, context: Context) {
   const origin = request.headers.get("origin")
   const host = request.headers.get("host")
   if (!origin || !URL.canParse(origin) || new URL(origin).host !== host) {
-    return Response.json({ error: "Use the panel for this." }, { status: 403 })
+    return Response.json(
+      { error: await say("Use the panel for this.") },
+      { status: 403 }
+    )
   }
   return pass(request, context)
 }

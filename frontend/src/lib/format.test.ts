@@ -15,10 +15,10 @@ test("formats uptime", () => {
 })
 
 test("formats dates", () => {
-  expect(formatDate(0)).toBe("Jan 1, 1970")
+  expect(formatDate(0, "en")).toBe("Jan 1, 1970")
 })
 
 test("formats times", () => {
-  expect(formatTime(0, "UTC")).toBe("Jan 1, 00:00")
-  expect(formatTime(0, "Asia/Tokyo")).toBe("Jan 1, 09:00")
+  expect(formatTime(0, "en", "UTC")).toBe("Jan 1, 00:00")
+  expect(formatTime(0, "en", "Asia/Tokyo")).toBe("Jan 1, 09:00")
 })

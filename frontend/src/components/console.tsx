@@ -1,5 +1,7 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
+import { message } from "@/lib/i18n"
 import { ComputerTerminal01Icon, File01Icon } from "@hugeicons/core-free-icons"
 import { useRef, useState } from "react"
 
@@ -11,8 +13,8 @@ import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 
 const VIEWS = [
-  { id: "output", label: "Output", icon: File01Icon },
-  { id: "shell", label: "Shell", icon: ComputerTerminal01Icon },
+  { id: "output", label: message("Output"), icon: File01Icon },
+  { id: "shell", label: message("Shell"), icon: ComputerTerminal01Icon },
 ] as const
 
 /** A service's live output with a box for a game's commands, and a shell inside its container. */
@@ -32,6 +34,8 @@ export function Console({
   isRunning: boolean
   canOpenShell?: boolean
 }) {
+  const { t } = useTranslate()
+
   const [view, setView] = useState<"output" | "shell">("output")
   /** Stays open while you look at the output, and only starts once you want it. */
   const [hasShell, setHasShell] = useState(false)
@@ -77,7 +81,7 @@ export function Console({
       <div className="overflow-hidden rounded-md bg-ink">
         <div
           role="group"
-          aria-label="Show"
+          aria-label={t("Show")}
           className="flex border-b border-bone/20 px-2"
         >
           {VIEWS.filter(({ id }) => canOpenShell || id !== "shell").map(
@@ -96,13 +100,13 @@ export function Console({
                 )}
               >
                 <Icon icon={icon} className="size-4.5" />
-                {label}
+                {t(label)}
               </button>
             )
           )}
           {parts.length > 1 && (
             <select
-              aria-label="Container"
+              aria-label={t("Container")}
               value={part}
               onChange={({ target }) => setPart(target.value)}
               className="my-1.5 ml-auto max-w-1/2 rounded-md bg-ink px-2 text-sm text-bone outline-none focus-visible:ring-3 focus-visible:ring-bone"
@@ -130,14 +134,14 @@ export function Console({
         )}
         {view === "shell" && !isPartRunning && (
           <p className="flex h-104 items-center justify-center p-4 text-bone/70">
-            Start the service to open a shell in it.
+            {t("Start the service to open a shell in it.")}
           </p>
         )}
       </div>
       {isGame && isRunning && view === "output" && (
         <form onSubmit={submit} className="mt-3 flex gap-2">
           <Input
-            aria-label="Command"
+            aria-label={t("Command")}
             value={command}
             onChange={({ target }) => setCommand(target.value)}
             onKeyDown={recall}
@@ -145,10 +149,10 @@ export function Console({
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
-            placeholder="Type a command, such as list"
+            placeholder={t("Type a command, such as list")}
           />
           <Button type="submit" size="lg" disabled={pending}>
-            {pending ? "Sending…" : "Send"}
+            {pending ? t("Sending…") : t("Send")}
           </Button>
         </form>
       )}

@@ -1,9 +1,10 @@
+import { getTranslate } from "@/lib/tolgee-server"
 import { Choice, Field, SelectField, TextField } from "@/components/action-form"
 import type { Game, Source, Stack } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
 
 /** How much of its node a service may use. */
-export function LimitFields({
+export async function LimitFields({
   memory,
   needsMemory = false,
   cpus,
@@ -21,64 +22,82 @@ export function LimitFields({
   /** A Compose file has the other limits itself. */
   onlyDisk?: boolean
 }) {
+  const t = await getTranslate()
+
   return (
     <div className="grid gap-5 sm:grid-cols-2">
       {!onlyDisk && (
         <>
           <Field
-            label="Memory limit in MB"
+            label={t("Memory limit in MB")}
             name="memory_mb"
             type="number"
             min={64}
             required={needsMemory}
-            placeholder={needsMemory ? undefined : "No limit"}
+            placeholder={needsMemory ? undefined : t("No limit")}
             defaultValue={memory ? String(memory) : undefined}
-            hint="1024 MB is 1 GB. A service that needs more is stopped and started again."
+            hint={t(
+              "1024 MB is 1 GB. A service that needs more is stopped and started again."
+            )}
           />
           <Field
-            label="CPU limit in cores"
+            label={t("CPU limit in cores")}
             name="cpus"
             type="number"
             min={0.1}
             step={0.1}
-            placeholder="No limit"
+            placeholder={t("No limit")}
             defaultValue={cpus ? String(cpus) : undefined}
-            hint="0.5 is half a core. A service that needs more gets slower."
+            hint={t(
+              "0.5 is half a core. A service that needs more gets slower."
+            )}
           />
         </>
       )}
       <Field
-        label="Disk limit in MB"
+        label={t("Disk limit in MB")}
         name="disk_mb"
         type="number"
         min={64}
-        placeholder="No limit"
+        placeholder={t("No limit")}
         defaultValue={disk ? String(disk) : undefined}
-        hint={`${diskUsed ? `Uses ${formatBytes(diskUsed)} now. ` : ""}The panel checks this every minute and stops a service that uses more.`}
+        hint={`${diskUsed ? `${t("Uses {size} now.", { size: formatBytes(diskUsed) })} ` : ""}${t("The panel checks this every minute and stops a service that uses more.")}`}
       />
     </div>
   )
 }
 
-export function VariablesField({ defaultValue }: { defaultValue?: string }) {
+export async function VariablesField({
+  defaultValue,
+}: {
+  defaultValue?: string
+}) {
+  const t = await getTranslate()
+
   return (
     <TextField
-      label="Environment variables"
+      label={t("Environment variables")}
       name="variables"
       rows={4}
       placeholder="NAME=value"
       defaultValue={defaultValue}
-      hint="Optional, one per line"
+      hint={t("Optional, one per line")}
     />
   )
 }
 
 /** The containers to run together. */
-export function ComposeFields({ stack }: { stack?: Stack & { port: number } }) {
+export async function ComposeFields({
+  stack,
+}: {
+  stack?: Stack & { port: number }
+}) {
+  const t = await getTranslate()
+
   return (
     <>
       <TextField
-        label="Compose file"
+        label={t("Compose file")}
         name="compose"
         required
         rows={16}
@@ -88,28 +107,32 @@ export function ComposeFields({ stack }: { stack?: Stack & { port: number } }) {
           "services:\n  app:\n    image: ghost:5\n    ports: ['2368']\n  db:\n    image: mysql:8\n    volumes: ['./data:/var/lib/mysql']"
         }
         defaultValue={stack?.file ?? undefined}
-        hint="Every container needs an image. Folders such as ./data become volumes, which are part of backups."
+        hint={t(
+          "Every container needs an image. Folders such as ./data become volumes, which are part of backups."
+        )}
       />
       <div className="grid gap-5 sm:grid-cols-2">
         <Field
-          label="Main container"
+          label={t("Main container")}
           name="main"
           maxLength={100}
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
           defaultValue={stack?.main}
-          placeholder="The first with a port"
-          hint="Gets the domain and public port. This is its name in the file."
+          placeholder={t("The first with a port")}
+          hint={t(
+            "Gets the domain and public port. This is its name in the file."
+          )}
         />
         <Field
-          label="Port it listens on"
+          label={t("Port it listens on")}
           name="port"
           type="number"
           min={1}
           max={65535}
           defaultValue={stack && String(stack.port)}
-          placeholder="From the file"
+          placeholder={t("From the file")}
         />
       </div>
     </>
@@ -156,14 +179,16 @@ export function GameFields({
   })
 }
 
-export function EulaField({ url }: { url: string }) {
+export async function EulaField({ url }: { url: string }) {
+  const t = await getTranslate()
+
   return (
     <Choice
       type="checkbox"
       name="accept_eula"
       value="on"
       required
-      label="I accept the license agreement"
+      label={t("I accept the license agreement")}
       hint={
         <a
           href={url}
@@ -179,11 +204,13 @@ export function EulaField({ url }: { url: string }) {
 }
 
 /** Which code to build. */
-export function SourceFields({ source }: { source?: Source }) {
+export async function SourceFields({ source }: { source?: Source }) {
+  const t = await getTranslate()
+
   return (
     <>
       <Field
-        label="GitHub repository"
+        label={t("GitHub repository")}
         name="repo"
         required
         maxLength={200}
@@ -195,13 +222,13 @@ export function SourceFields({ source }: { source?: Source }) {
       />
       <div className="grid gap-5 sm:grid-cols-2">
         <Field
-          label="Branch"
+          label={t("Branch")}
           name="branch"
           maxLength={200}
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
-          placeholder="The default branch"
+          placeholder={t("The default branch")}
           defaultValue={source?.branch}
         />
         <Field
@@ -212,53 +239,57 @@ export function SourceFields({ source }: { source?: Source }) {
           autoCapitalize="none"
           spellCheck={false}
           defaultValue={source?.dockerfile ?? "Dockerfile"}
-          hint="If there isn't one, the panel finds out how to run Node.js, Python, PHP, Ruby, Go, Rust and plain websites."
+          hint={t(
+            "If there isn't one, the panel finds out how to run Node.js, Python, PHP, Ruby, Go, Rust and plain websites."
+          )}
         />
       </div>
       <details open={!!(source?.build_command || source?.start_command)}>
         <summary className="cursor-pointer text-sm font-medium">
-          Commands without a Dockerfile
+          {t("Commands without a Dockerfile")}
         </summary>
         <div className="mt-4 grid gap-5 sm:grid-cols-2">
           <Field
-            label="Build command"
+            label={t("Build command")}
             name="build_command"
             maxLength={1000}
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
-            placeholder="Found by itself"
+            placeholder={t("Found by itself")}
             defaultValue={source?.build_command}
           />
           <Field
-            label="Start command"
+            label={t("Start command")}
             name="start_command"
             maxLength={1000}
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
-            placeholder="Found by itself"
+            placeholder={t("Found by itself")}
             defaultValue={source?.start_command}
-            hint="The app has to listen on $PORT."
+            hint={t("The app has to listen on $PORT.")}
           />
         </div>
       </details>
       <Field
-        label="Access token"
+        label={t("Access token")}
         name="token_password"
         type="password"
         maxLength={500}
         autoComplete="off"
-        placeholder={source?.has_token ? "Saved" : undefined}
-        hint="Only for private repositories. Make a fine-grained token on GitHub that can read this repository's contents."
+        placeholder={source?.has_token ? t("Saved") : undefined}
+        hint={t(
+          "Only for private repositories. Make a fine-grained token on GitHub that can read this repository's contents."
+        )}
       />
       <Choice
         type="checkbox"
         name="auto_deploy"
         value="on"
         defaultChecked={source?.auto_deploy ?? true}
-        label="Deploy every push"
-        hint="The panel looks for new commits every minute."
+        label={t("Deploy every push")}
+        hint={t("The panel looks for new commits every minute.")}
       />
     </>
   )

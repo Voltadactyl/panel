@@ -19,15 +19,19 @@ export function formatUptime(seconds: number): string {
   return `${minutes}m`
 }
 
-export function formatDate(unixSeconds: number): string {
-  return new Intl.DateTimeFormat("en", {
+export function formatDate(unixSeconds: number, language: string): string {
+  return new Intl.DateTimeFormat(language, {
     dateStyle: "medium",
     timeZone: "UTC",
   }).format(unixSeconds * 1000)
 }
 
-export function formatTime(unixSeconds: number, timeZone?: string): string {
-  return new Intl.DateTimeFormat("en", {
+export function formatTime(
+  unixSeconds: number,
+  language: string,
+  timeZone?: string
+): string {
+  return new Intl.DateTimeFormat(language, {
     month: "short",
     day: "numeric",
     hour: "2-digit",

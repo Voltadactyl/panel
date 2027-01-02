@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -14,6 +15,8 @@ export function Copyable({
   value: string
   secret: boolean
 }) {
+  const { t } = useTranslate()
+
   const [shown, setShown] = useState(!secret)
   const [copied, setCopied] = useState(false)
 
@@ -35,20 +38,24 @@ export function Copyable({
           {label}
         </dt>
         <dd className="font-medium break-all">
-          {shown ? value : <span aria-label="Hidden">••••••••••••</span>}
+          {shown ? value : <span aria-label={t("Hidden")}>••••••••••••</span>}
         </dd>
       </div>
       {secret && (
         <Button
           variant="ghost"
-          aria-label={`${shown ? "Hide" : "Show"} ${label}`}
+          aria-label={`${shown ? t("Hide") : t("Show")} ${label}`}
           onClick={() => setShown(!shown)}
         >
-          {shown ? "Hide" : "Show"}
+          {shown ? t("Hide") : t("Show")}
         </Button>
       )}
-      <Button variant="ghost" aria-label={`Copy ${label}`} onClick={copy}>
-        <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
+      <Button
+        variant="ghost"
+        aria-label={t("Copy {label}", { label })}
+        onClick={copy}
+      >
+        <span aria-live="polite">{copied ? t("Copied") : t("Copy")}</span>
       </Button>
     </div>
   )

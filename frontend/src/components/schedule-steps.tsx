@@ -1,5 +1,7 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
+import { message } from "@/lib/i18n"
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -19,12 +21,12 @@ import { splitWait } from "@/lib/schedule"
 export type Draft = { key: number; step: Step }
 
 const LABELS: Record<Step["action"], string> = {
-  restart: "Restart",
-  start: "Start",
-  stop: "Stop",
-  backup: "Back up",
-  command: "Send a command",
-  wait: "Wait",
+  restart: message("Restart"),
+  start: message("Start"),
+  stop: message("Stop"),
+  backup: message("Back up"),
+  command: message("Send a command"),
+  wait: message("Wait"),
 }
 const MOST = 20
 const SELECT =
@@ -47,6 +49,8 @@ export function ScheduleSteps({
   choices: Step["action"][]
   onChange: (drafts: Draft[]) => void
 }) {
+  const { t } = useTranslate()
+
   function set(index: number, step: Step) {
     onChange(
       drafts.map((draft, at) => (at === index ? { ...draft, step } : draft))
@@ -70,7 +74,7 @@ export function ScheduleSteps({
 
   return (
     <fieldset>
-      <legend className="mb-2 text-sm font-medium">Do this</legend>
+      <legend className="mb-2 text-sm font-medium">{t("Do this")}</legend>
       <ol className="grid gap-2">
         {drafts.map(({ key, step }, index) => (
           <li
@@ -84,7 +88,7 @@ export function ScheduleSteps({
             )}
             <div className="flex min-w-0 flex-1 flex-wrap gap-2">
               <select
-                aria-label={`Step ${index + 1}`}
+                aria-label={t("Step {value}", { value: index + 1 })}
                 // Not "value", because sending the form would show the first option again.
                 defaultValue={step.action}
                 onChange={({ target }) =>
@@ -96,14 +100,16 @@ export function ScheduleSteps({
                 {[...new Set([...choices, "wait" as const, step.action])].map(
                   (action) => (
                     <option key={action} value={action}>
-                      {LABELS[action]}
+                      {t(LABELS[action])}
                     </option>
                   )
                 )}
               </select>
               {step.action === "command" && (
                 <Input
-                  aria-label={`Command of step ${index + 1}`}
+                  aria-label={t("Command of step {value}", {
+                    value: index + 1,
+                  })}
                   value={step.command}
                   onChange={({ target }) =>
                     set(index, { action: "command", command: target.value })
@@ -119,7 +125,7 @@ export function ScheduleSteps({
               )}
               {step.action === "wait" && (
                 <Wait
-                  label={`Wait of step ${index + 1}`}
+                  label={t("Wait of step {value}", { value: index + 1 })}
                   seconds={step.seconds}
                   onChange={(seconds) =>
                     set(index, { action: "wait", seconds })
@@ -133,7 +139,7 @@ export function ScheduleSteps({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label={`Move step ${index + 1} up`}
+                  aria-label={t("Move step {value} up", { value: index + 1 })}
                   disabled={index === 0}
                   onClick={() => move(index, -1)}
                 >
@@ -143,7 +149,7 @@ export function ScheduleSteps({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label={`Move step ${index + 1} down`}
+                  aria-label={t("Move step {value} down", { value: index + 1 })}
                   disabled={index === drafts.length - 1}
                   onClick={() => move(index, 1)}
                 >
@@ -153,7 +159,7 @@ export function ScheduleSteps({
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label={`Remove step ${index + 1}`}
+                  aria-label={t("Remove step {value}", { value: index + 1 })}
                   onClick={() =>
                     onChange(drafts.filter((_, at) => at !== index))
                   }
@@ -168,12 +174,12 @@ export function ScheduleSteps({
       {drafts.length < MOST && (
         <Button type="button" variant="outline" className="mt-2" onClick={add}>
           <Icon icon={Add01Icon} />
-          Add step
+          {t("Add step")}
         </Button>
       )}
       {drafts.some(({ step }) => step.action === "backup") && (
         <p className="mt-2 text-xs text-muted-foreground">
-          The panel keeps the newest 7 backups that schedules made.
+          {t("The panel keeps the newest 7 backups that schedules made.")}
         </p>
       )}
     </fieldset>
@@ -189,6 +195,8 @@ function Wait({
   seconds: number
   onChange: (seconds: number) => void
 }) {
+  const { t } = useTranslate()
+
   // Not worked out again while typing, or 60 minutes would turn into 1 hour.
   const [{ amount, size }, setWait] = useState(() => {
     const { amount, size } = splitWait(seconds)
@@ -213,16 +221,16 @@ function Wait({
         className="w-20"
       />
       <select
-        aria-label={`${label}, unit`}
+        aria-label={t("{label}, unit", { label })}
         defaultValue={size}
         onChange={({ target }) =>
           change({ amount, size: Number(target.value) })
         }
         className={SELECT}
       >
-        <option value={1}>seconds</option>
-        <option value={60}>minutes</option>
-        <option value={3600}>hours</option>
+        <option value={1}>{t("seconds")}</option>
+        <option value={60}>{t("minutes")}</option>
+        <option value={3600}>{t("hours")}</option>
       </select>
     </>
   )

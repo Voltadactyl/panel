@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { logOut } from "@/app/actions"
 
 /** Loads the login page from scratch, so no earlier pages stay in memory. */
@@ -10,9 +11,11 @@ export async function leave() {
 }
 
 export function LogOutButton({ className }: { className?: string }) {
+  const { t } = useTranslate()
+
   return (
     <form action={leave}>
-      <button className={className}>Log out</button>
+      <button className={className}>{t("Log out")}</button>
     </form>
   )
 }

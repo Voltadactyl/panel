@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useState } from "react"
 
 import { LocalTime } from "@/components/local-time"
@@ -36,40 +37,44 @@ export function UsageCharts({
   memoryLimit: number | null
   cpuLimit: number | null
 }) {
+  const { t } = useTranslate()
+
   const [active, setActive] = useState<number>()
   const hasPlayers = usage.points.some(({ players }) => players !== null)
   const charts: Chart[] = [
     {
-      title: "Processor",
+      title: t("Processor"),
       unit: "number",
       format: percent,
-      lines: [{ name: "Processor", color: FIRST, read: ({ cpu }) => cpu }],
+      lines: [{ name: t("Processor"), color: FIRST, read: ({ cpu }) => cpu }],
       limit: cpuLimit && cpuLimit * 100,
     },
     {
-      title: "Memory",
+      title: t("Memory"),
       unit: "bytes",
       format: formatBytes,
-      lines: [{ name: "Memory", color: FIRST, read: ({ memory }) => memory }],
+      lines: [
+        { name: t("Memory"), color: FIRST, read: ({ memory }) => memory },
+      ],
       limit: memoryLimit && memoryLimit * 1024 ** 2,
     },
     {
-      title: "Network",
+      title: t("Network"),
       unit: "bytes",
       format: speed,
       lines: [
-        { name: "Received", color: FIRST, read: ({ received }) => received },
-        { name: "Sent", color: SECOND, read: ({ sent }) => sent },
+        { name: t("Received"), color: FIRST, read: ({ received }) => received },
+        { name: t("Sent"), color: SECOND, read: ({ sent }) => sent },
       ],
     },
   ]
   if (hasPlayers) {
     charts.push({
-      title: "Players",
+      title: t("Players"),
       unit: "number",
       format: String,
       lines: [
-        { name: "Players", color: FIRST, read: ({ players }) => players },
+        { name: t("Players"), color: FIRST, read: ({ players }) => players },
       ],
     })
   }
@@ -97,13 +102,13 @@ export function UsageCharts({
       </div>
       <details className="mt-10">
         <summary className="cursor-pointer font-medium">
-          Show the numbers
+          {t("Show the numbers")}
         </summary>
         <div className="mt-4 max-h-96 overflow-auto">
           <table className="w-full min-w-xl text-sm tabular-nums">
             <thead className="sticky top-0 bg-background text-left">
               <tr>
-                <th className="py-2 pr-4">Time</th>
+                <th className="py-2 pr-4">{t("Time")}</th>
                 {charts.flatMap(({ lines }) =>
                   lines.map(({ name }) => (
                     <th key={name} className="py-2 pr-4 text-right">
@@ -157,6 +162,8 @@ function Plot({
   active?: number
   setActive: (index?: number) => void
 }) {
+  const { t } = useTranslate()
+
   const width = slots.length - 1
   const series = lines.map((line) => ({
     ...line,
@@ -197,12 +204,12 @@ function Plot({
           {active === undefined ? (
             isCurrent ? (
               isLive ? (
-                "Now"
+                t("Now")
               ) : (
-                "Latest"
+                t("Latest")
               )
             ) : (
-              "Not running"
+              t("Not running")
             )
           ) : (
             <LocalTime at={time(active)} />
@@ -236,7 +243,10 @@ function Plot({
         <div
           tabIndex={0}
           role="group"
-          aria-label={`${title} over time. Use the arrow keys to see each moment.`}
+          aria-label={t(
+            "{title} over time. Use the arrow keys to see each moment.",
+            { title }
+          )}
           onPointerMove={point}
           onPointerDown={point}
           onPointerLeave={() => setActive(undefined)}
@@ -341,7 +351,7 @@ function Plot({
             aria-hidden
             className="w-5 border-t-2 border-dashed border-muted-foreground"
           />
-          Limit: {format(limit)}
+          {t("Limit: {limit}", { limit: format(limit) })}
         </p>
       )}
     </figure>

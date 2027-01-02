@@ -1,3 +1,5 @@
+import type { Translate } from "@/lib/i18n"
+import { getTranslate } from "@/lib/tolgee-server"
 import { ArchiveIcon } from "@hugeicons/core-free-icons"
 
 import { backUp, removeBackup, restoreBackup } from "@/app/actions"
@@ -10,7 +12,7 @@ import { formatBytes } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 /** The copies of a service's data. */
-export function Backups({
+export async function Backups({
   id,
   backups,
   isBusy,
@@ -25,31 +27,33 @@ export function Backups({
   /** Wings copies the files while the game runs. */
   keepsRunning: boolean
 }) {
+  const t = await getTranslate()
+
   return (
     <section>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-x-8 gap-y-4">
         <div>
-          <h2 className="text-xl font-bold">Backups</h2>
+          <h2 className="text-xl font-bold">{t("Backups")}</h2>
           <p className="mt-1 max-w-xl text-muted-foreground">
-            Copies of all of this service&apos;s data.{" "}
+            {t("Copies of all of this service's data.")}{" "}
             {keepsPlayers
-              ? "Players can keep playing while one is made."
+              ? t("Players can keep playing while one is made.")
               : keepsRunning
-                ? "It keeps running while one is made."
-                : "The service freezes while one is made."}{" "}
-            Add a schedule to make them automatically.
+                ? t("It keeps running while one is made.")
+                : t("The service freezes while one is made.")}{" "}
+            {t("Add a schedule to make them automatically.")}
           </p>
         </div>
         {!isBusy && (
           <ActionButton
             action={backUp.bind(null, id)}
-            label="Back up now"
+            label={t("Back up now")}
             icon={ArchiveIcon}
           />
         )}
       </div>
       {backups.length === 0 ? (
-        <p className="text-muted-foreground">No backups yet.</p>
+        <p className="text-muted-foreground">{t("No backups yet.")}</p>
       ) : (
         <ul className="border-t">
           {backups.map((backup) => (
@@ -62,7 +66,7 @@ export function Backups({
                   <LocalTime at={backup.created_at} />
                 </p>
                 <p className="text-sm break-words text-muted-foreground">
-                  {describe(backup)}
+                  {describe(backup, t)}
                 </p>
               </div>
               {backup.finished && (
@@ -74,25 +78,29 @@ export function Backups({
                         download
                         className={cn(buttonVariants({ variant: "outline" }))}
                       >
-                        Download
+                        {t("Download")}
                       </a>
                       <RemoveButton
                         verb="Restore"
                         isDestructive={false}
                         disabled={isBusy}
-                        name="this backup"
+                        name={t("this backup")}
                         action={restoreBackup.bind(null, id, backup.id)}
-                        label="Replace data"
-                        description="This stops the service and replaces all of its data with this backup. Anything newer is lost, unless you back it up first."
+                        label={t("Replace data")}
+                        description={t(
+                          "This stops the service and replaces all of its data with this backup. Anything newer is lost, unless you back it up first."
+                        )}
                       />
                     </>
                   )}
                   <RemoveButton
-                    name="this backup"
+                    name={t("this backup")}
                     disabled={isBusy}
                     action={removeBackup.bind(null, id, backup.id)}
-                    label="Delete backup"
-                    description="This permanently deletes the backup. The service itself doesn't change."
+                    label={t("Delete backup")}
+                    description={t(
+                      "This permanently deletes the backup. The service itself doesn't change."
+                    )}
                   />
                 </div>
               )}
@@ -104,12 +112,12 @@ export function Backups({
   )
 }
 
-function describe(backup: Backup): string {
-  if (!backup.finished) return "Being made…"
-  if (backup.error) return `Failed: ${backup.error}`
+function describe(backup: Backup, t: Translate): string {
+  if (!backup.finished) return t("Being made…")
+  if (backup.error) return t("Failed: {error}", { error: backup.error })
   const place = backup.bucket
-    ? `in the bucket ${backup.bucket}`
-    : `on ${backup.node}`
+    ? t("in the bucket {bucket}", { bucket: backup.bucket })
+    : t("on {node}", { node: backup.node ?? "" })
   const size = formatBytes(backup.size ?? 0)
-  return `${size}, ${place}${backup.automatic ? ", by a schedule" : ""}`
+  return `${size}, ${place}${backup.automatic ? t(", by a schedule") : ""}`
 }

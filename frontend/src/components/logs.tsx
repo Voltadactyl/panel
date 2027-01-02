@@ -1,15 +1,12 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useLayoutEffect, useRef } from "react"
 
 /** A service's latest output. Stays at the bottom unless you scroll up. */
-export function Logs({
-  text,
-  label = "Logs",
-}: {
-  text: string
-  label?: string
-}) {
+export function Logs({ text, label }: { text: string; label?: string }) {
+  const { t } = useTranslate()
+
   const box = useRef<HTMLPreElement>(null)
   const following = useRef(true)
 
@@ -23,7 +20,7 @@ export function Logs({
     <pre
       ref={box}
       tabIndex={0}
-      aria-label={label}
+      aria-label={label ?? t("Logs")}
       onScroll={({
         currentTarget: { scrollHeight, scrollTop, clientHeight },
       }) => {

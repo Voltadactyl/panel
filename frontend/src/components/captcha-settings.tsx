@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useEffect, useState } from "react"
 
 import { saveCaptcha } from "@/app/actions"
@@ -9,6 +10,8 @@ import type { Captcha as Settings } from "@/lib/api"
 
 /** Sets up a captcha. You solve one with the new keys first, so that they can't lock you out. */
 export function CaptchaSettings({ current }: { current: Settings | null }) {
+  const { t } = useTranslate()
+
   const [provider, setProvider] = useState<Settings["provider"]>(
     current?.provider ?? "turnstile"
   )
@@ -24,21 +27,21 @@ export function CaptchaSettings({ current }: { current: Settings | null }) {
   return (
     <ActionForm
       action={saveCaptcha}
-      submitLabel="Save captcha"
-      savedMessage="Saved"
+      submitLabel={t("Save captcha")}
+      savedMessage={t("Saved")}
     >
       <SelectField
-        label="Provider"
+        label={t("Provider")}
         name="provider"
         defaultValue={provider}
         onChange={(value) => setProvider(value as Settings["provider"])}
       >
-        <option value="turnstile">Cloudflare Turnstile</option>
-        <option value="hcaptcha">hCaptcha</option>
-        <option value="recaptcha">Google reCAPTCHA v2</option>
+        <option value="turnstile">{t("Cloudflare Turnstile")}</option>
+        <option value="hcaptcha">{t("hCaptcha")}</option>
+        <option value="recaptcha">{t("Google reCAPTCHA v2")}</option>
       </SelectField>
       <Field
-        label="Site key"
+        label={t("Site key")}
         name="site_key"
         required
         maxLength={200}
@@ -48,17 +51,19 @@ export function CaptchaSettings({ current }: { current: Settings | null }) {
         onChange={({ target }) => setSiteKey(target.value)}
       />
       <Field
-        label="Secret key"
+        label={t("Secret key")}
         name="secret_password"
         type="password"
         required
         maxLength={200}
         autoComplete="off"
-        hint="The provider gives you both keys when you add this panel's domain there."
+        hint={t(
+          "The provider gives you both keys when you add this panel's domain there."
+        )}
       />
       {tried.length >= 10 && (
         <div className="grid gap-2">
-          <p className="text-sm font-medium">Try it</p>
+          <p className="text-sm font-medium">{t("Try it")}</p>
           <Captcha
             key={provider + tried}
             provider={provider}

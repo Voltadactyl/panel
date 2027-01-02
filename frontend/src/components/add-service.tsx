@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import {
   ArrowDown01Icon,
   ContainerIcon,
@@ -25,20 +26,22 @@ import { cn } from "@/lib/utils"
 
 /** The buttons that add a service. Databases and apps open a menu of templates. */
 export function AddService({ templates }: { templates: Template[] }) {
+  const { t } = useTranslate()
+
   return (
     <div className="flex flex-wrap gap-2">
       <TemplateMenu
-        label="Add database"
+        label={t("Add database")}
         icon={DatabaseIcon}
         templates={templates.filter(({ kind }) => kind === "database")}
       />
       <TemplateMenu
-        label="Add app"
+        label={t("Add app")}
         icon={Layers01Icon}
         templates={templates.filter(({ kind }) => kind === "app")}
       />
       <TemplateMenu
-        label="Add game server"
+        label={t("Add game server")}
         icon={GameController03Icon}
         templates={templates.filter(({ kind }) => kind === "game")}
       />
@@ -47,21 +50,21 @@ export function AddService({ templates }: { templates: Template[] }) {
         className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
       >
         <Icon icon={PackageIcon} />
-        Add Docker image
+        {t("Add Docker image")}
       </Link>
       <Link
         href="/admin/services/new/compose"
         className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
       >
         <Icon icon={ContainerIcon} />
-        Add Docker Compose
+        {t("Add Docker Compose")}
       </Link>
       <Link
         href="/admin/services/new/github"
         className={cn(buttonVariants({ variant: "outline", size: "lg" }))}
       >
         <Icon icon={GithubIcon} />
-        Deploy from GitHub
+        {t("Deploy from GitHub")}
       </Link>
     </div>
   )

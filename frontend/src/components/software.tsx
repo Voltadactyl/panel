@@ -1,5 +1,7 @@
 "use client"
 
+import { useLanguage } from "@/lib/use-language"
+import { useTranslate } from "@tolgee/react"
 import { PackageIcon } from "@hugeicons/core-free-icons"
 import { useEffect, useState, useTransition } from "react"
 
@@ -27,6 +29,8 @@ const SOURCES: Record<AddonSource, string> = {
 
 /** What a Minecraft server runs, and what to add to it. */
 export function Software({ id, software }: { id: number; software: Data }) {
+  const { t } = useTranslate()
+
   const { current, kind, modpack, installed, problem } = software
   const type = current?.types
     .find(([value]) => value === current.type)?.[1]
@@ -37,23 +41,32 @@ export function Software({ id, software }: { id: number; software: Data }) {
     <>
       {current && (
         <section>
-          <h2 className="text-xl font-bold">Server software</h2>
+          <h2 className="text-xl font-bold">{t("Server software")}</h2>
           <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
             {modpack
-              ? `Runs the modpack ${modpack}. Saving something else here stops using it.`
-              : `Runs ${type ?? current.type}${software.game_version ? ` on Minecraft ${software.game_version}` : ""}.`}{" "}
-            Back up first, because an older version can&apos;t open a newer
-            world.
+              ? t(
+                  "Runs the modpack {modpack}. Saving something else here stops using it.",
+                  { modpack }
+                )
+              : software.game_version
+                ? t("Runs {type} on Minecraft {version}.", {
+                    type: type ?? current.type,
+                    version: software.game_version,
+                  })
+                : t("Runs {type}.", { type: type ?? current.type })}{" "}
+            {t(
+              "Back up first, because an older version can't open a newer world."
+            )}
           </p>
           <ActionForm
             key={current.type + current.version}
             action={saveSoftware.bind(null, id)}
-            submitLabel="Save and restart"
-            savedMessage="Saved"
+            submitLabel={t("Save and restart")}
+            savedMessage={t("Saved")}
             className="max-w-md"
           >
             <SelectField
-              label="Server type"
+              label={t("Server type")}
               name="type"
               defaultValue={current.type}
             >
@@ -64,13 +77,13 @@ export function Software({ id, software }: { id: number; software: Data }) {
               ))}
             </SelectField>
             <Field
-              label="Minecraft version"
+              label={t("Minecraft version")}
               name="version"
               required
               maxLength={60}
               autoComplete="off"
               defaultValue={current.version}
-              hint="LATEST, or a version such as 1.21.4"
+              hint={t("LATEST, or a version such as 1.21.4")}
             />
           </ActionForm>
         </section>
@@ -79,17 +92,19 @@ export function Software({ id, software }: { id: number; software: Data }) {
       {kind && (
         <section>
           <h2 className="text-xl font-bold">
-            {kind === "plugin" ? "Plugins" : "Mods"}
+            {kind === "plugin" ? t("Plugins") : t("Mods")}
           </h2>
           <p className="mt-1 mb-4 text-muted-foreground">
-            Restart the server after a change.
+            {t("Restart the server after a change.")}
           </p>
           {problem ? (
             <p className="border-l-4 border-destructive bg-muted p-4 break-words">
               {problem}
             </p>
           ) : installed.length === 0 ? (
-            <p className="text-muted-foreground">Nothing installed yet.</p>
+            <p className="text-muted-foreground">
+              {t("Nothing installed yet.")}
+            </p>
           ) : (
             <ul className="border-t">
               {installed.map(
@@ -105,23 +120,30 @@ export function Software({ id, software }: { id: number; software: Data }) {
                       <p className="text-sm wrap-anywhere text-muted-foreground">
                         {source && source !== "spigot" && `${version}, `}
                         {formatBytes(size)}
-                        {source && `, from ${SOURCES[source]}`}
+                        {source &&
+                          t(", from {value}", { value: SOURCES[source] })}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
                       {source && project && (
                         <ActionButton
                           action={installAddon.bind(null, id, source, project)}
-                          label="Update"
+                          label={t("Update")}
                           name={name}
-                          savedMessage="Newest"
+                          savedMessage={t("Newest")}
                         />
                       )}
                       <RemoveButton
                         name={name ?? file}
                         action={removeAddon.bind(null, id, file)}
-                        label={`Remove ${kind}`}
-                        description="This deletes its file. Its settings stay."
+                        label={
+                          kind === "plugin"
+                            ? t("Remove plugin")
+                            : t("Remove mod")
+                        }
+                        description={t(
+                          "This deletes its file. Its settings stay."
+                        )}
                       />
                     </div>
                   </li>
@@ -135,11 +157,15 @@ export function Software({ id, software }: { id: number; software: Data }) {
       {kind && (
         <Browser
           key={kind}
-          title={kind === "plugin" ? "Add plugins" : "Add mods"}
+          title={kind === "plugin" ? t("Add plugins") : t("Add mods")}
           description={
             kind === "plugin"
-              ? "Installs the newest version for this server, with everything it needs."
-              : "Installs the newest version for this server, with everything it needs. Players often need the same mods."
+              ? t(
+                  "Installs the newest version for this server, with everything it needs."
+                )
+              : t(
+                  "Installs the newest version for this server, with everything it needs. Players often need the same mods."
+                )
           }
           id={id}
           sources={software.sources}
@@ -148,8 +174,10 @@ export function Software({ id, software }: { id: number; software: Data }) {
       )}
       {current && (
         <Browser
-          title="Modpacks"
-          description="A modpack brings its own mods, server type and Minecraft version. Players need the same pack."
+          title={t("Modpacks")}
+          description={t(
+            "A modpack brings its own mods, server type and Minecraft version. Players need the same pack."
+          )}
           id={id}
           sources={["modrinth"]}
           modpacks
@@ -174,6 +202,9 @@ function Browser({
   installed?: (string | undefined)[]
   modpacks?: boolean
 }) {
+  const { t } = useTranslate()
+  const language = useLanguage()
+
   const [source, setSource] = useState(sources[0])
   const [query, setQuery] = useState("")
   const [page, setPage] = useState(0)
@@ -215,8 +246,10 @@ function Browser({
       <div className="mb-4 flex flex-wrap gap-2">
         <Input
           type="search"
-          aria-label={`Search ${modpacks ? "modpacks" : "on this website"}`}
-          placeholder="Search"
+          aria-label={
+            modpacks ? t("Search modpacks") : t("Search on this website")
+          }
+          placeholder={t("Search")}
           value={query}
           maxLength={100}
           onChange={({ target }) => {
@@ -227,7 +260,7 @@ function Browser({
         />
         {sources.length > 1 && (
           <select
-            aria-label="Website"
+            aria-label={t("Website")}
             value={source}
             onChange={({ target }) => {
               setSource(target.value as AddonSource)
@@ -283,14 +316,16 @@ function Browser({
                 {addon.description}
               </p>
               <p className="text-sm text-muted-foreground">
-                {addon.downloads.toLocaleString("en")} downloads
-                {addon.author && `, by ${addon.author}`}
+                {t("{count} downloads", {
+                  count: addon.downloads.toLocaleString(language),
+                })}
+                {addon.author && t(", by {author}", { author: addon.author })}
               </p>
             </div>
             <div className="max-w-40 shrink-0">
               {addon.external ? (
                 <span className="text-sm text-muted-foreground">
-                  Only on its website
+                  {t("Only on its website")}
                 </span>
               ) : modpacks ? (
                 <RemoveButton
@@ -298,15 +333,19 @@ function Browser({
                   isDestructive={false}
                   name={addon.name}
                   action={installModpack.bind(null, id, addon.project)}
-                  label="Install and restart"
-                  description="This changes the server type and Minecraft version, and the world may not work with it. Back up first, or use a new server."
+                  label={t("Install and restart")}
+                  description={t(
+                    "This changes the server type and Minecraft version, and the world may not work with it. Back up first, or use a new server."
+                  )}
                 />
               ) : installed.includes(addon.project) ? (
-                <span className="text-sm text-muted-foreground">Installed</span>
+                <span className="text-sm text-muted-foreground">
+                  {t("Installed")}
+                </span>
               ) : (
                 <ActionButton
                   action={installAddon.bind(null, id, source, addon.project)}
-                  label="Install"
+                  label={t("Install")}
                   name={addon.name}
                 />
               )}
@@ -314,9 +353,9 @@ function Browser({
           </li>
         ))}
       </ul>
-      {!found && !error && <p className="py-4">Searching…</p>}
+      {!found && !error && <p className="py-4">{t("Searching…")}</p>}
       {found?.results.length === 0 && !pending && (
-        <p className="py-4 text-muted-foreground">Nothing found.</p>
+        <p className="py-4 text-muted-foreground">{t("Nothing found.")}</p>
       )}
       {found?.has_more && (
         <Button
@@ -325,7 +364,7 @@ function Browser({
           onClick={() => setPage(page + 1)}
           className="mt-4"
         >
-          Show more
+          {t("Show more")}
         </Button>
       )}
     </section>

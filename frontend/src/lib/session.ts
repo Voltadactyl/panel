@@ -2,11 +2,23 @@ import { cookies, headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { cache } from "react"
 
-import { api, type Result, type SessionStatus } from "@/lib/api"
+import { api as rawApi, type Result, type SessionStatus } from "@/lib/api"
+import { backendMessages, translateAnswer } from "@/lib/backend-messages"
+import { requestLanguage } from "@/lib/request-language"
 import { SESSION_COOKIE, TICKET_COOKIE } from "@/lib/session-cookie"
 
 async function token() {
   return (await cookies()).get(SESSION_COOKIE)?.value
+}
+
+/** Calls the backend, and answers in the visitor's language. */
+export async function api<T>(
+  path: string,
+  init?: { method?: string; body?: unknown; token?: string }
+): Promise<Result<T>> {
+  const result = await rawApi<T>(path, init)
+  const messages = await backendMessages(await requestLanguage())
+  return messages ? translateAnswer(result, messages) : result
 }
 
 /** Calls the backend as the logged-in account, or sends the visitor to the page they need first. */

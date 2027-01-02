@@ -20,6 +20,15 @@ importers:
       '@hugeicons/react':
         specifier: ^1.1.11
         version: 1.1.11(react@19.3.1)
+      '@tolgee/format-icu':
+        specifier: 7.4.1
+        version: 7.4.1
+      '@tolgee/react':
+        specifier: 7.4.1
+        version: 7.4.1(react@19.3.1)
+      '@tolgee/web':
+        specifier: 7.4.1
+        version: 7.4.1
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -864,6 +873,20 @@ packages:
 
   '@tailwindcss/turbopack@4.3.3':
     resolution: {integrity: sha512-FgL4wRgItNdXcDjcgYUSd59gNsWqNVK4GotjZimZMmt7OOIkRNqH2QEUcRXLdBDXvwTsi5rkYxDxzfrFUkmObQ==}
+
+  '@tolgee/core@7.4.1':
+    resolution: {integrity: sha512-VA24UtROXN8y6VhSNmO/+jLqOY8BWM1KeYaiZw0+RMCizKyrM7f588/KdkX5DOqf7IEAyiwnil2OPLos4kUf7w==}
+
+  '@tolgee/format-icu@7.4.1':
+    resolution: {integrity: sha512-vhKNTFUfED87Qd3JJnd9eItxYAd1sIGa316G+x4p0fgHHkXoqlIk/hwm4ZLRbNGaw+CULTR4HQRyTskMMtQUvw==}
+
+  '@tolgee/react@7.4.1':
+    resolution: {integrity: sha512-FHCkyE6PznAbkQW4cJ5sUFqoitsNXttpSVnGvgXoW4Uuxl5M2h4KBm6BCUtX34XQf68ixfNGIGy6Ps4Cgnr0Xg==}
+    peerDependencies:
+      react: ^16.14.0 || ^17.0.1 || ^18.1.0 || ^19
+
+  '@tolgee/web@7.4.1':
+    resolution: {integrity: sha512-MX0vzBRz3Ij+B9V0vVOjCBQpJZGbWItuVjg7S646Yf47ZnR02r7VPqYZk2Rj86+9gwAY0Awck3w4rAXiWZFMAA==}
 
   '@ts-morph/common@0.29.1':
     resolution: {integrity: sha512-P6hGYQ+taPsxmoY4svs0uFNiaLdOPDE+F5FqTBwoA76x8HmEggQXbEhSo78ZsyrGzUxbQfdr/5P7lHYUHF0r2Q==}
@@ -3768,6 +3791,19 @@ snapshots:
       '@tailwindcss/node': 4.3.3
       '@tailwindcss/oxide': 4.3.3
       tailwindcss: 4.3.3
+
+  '@tolgee/core@7.4.1': {}
+
+  '@tolgee/format-icu@7.4.1': {}
+
+  '@tolgee/react@7.4.1(react@19.3.1)':
+    dependencies:
+      '@tolgee/web': 7.4.1
+      react: 19.3.1
+
+  '@tolgee/web@7.4.1':
+    dependencies:
+      '@tolgee/core': 7.4.1
 
   '@ts-morph/common@0.29.1':
     dependencies:

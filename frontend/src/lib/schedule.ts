@@ -1,13 +1,14 @@
 import type { Step } from "@/lib/api"
+import { message, type Translate } from "@/lib/i18n"
 
 const DAYS = [
-  "Sunday",
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-  "Friday",
-  "Saturday",
+  message("Sunday"),
+  message("Monday"),
+  message("Tuesday"),
+  message("Wednesday"),
+  message("Thursday"),
+  message("Friday"),
+  message("Saturday"),
 ]
 
 /** The days with their cron number, starting on Monday. */
@@ -31,16 +32,19 @@ export function toCron(values: Record<string, string>): string {
   }
 }
 
+/** Once a day or once a week. */
+const SIMPLE = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7])$/
+
 /** Says when something runs, or shows the cron fields if they're more complicated. */
-export function describeCron(cron: string): string {
-  if (cron === "0 * * * *") return "Every hour"
-  const match = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7])$/.exec(cron)
+export function describeCron(cron: string, t: Translate): string {
+  if (cron === "0 * * * *") return t("Every hour")
+  const match = SIMPLE.exec(cron)
   if (!match) return cron
   const [, minute, hour, day] = match
   const time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`
   return day === "*"
-    ? `Every day at ${time}`
-    : `Every ${DAYS[Number(day) % 7]} at ${time}`
+    ? t("Every day at {time}", { time })
+    : t("Every {day} at {time}", { day: t(DAYS[Number(day) % 7]), time })
 }
 
 /** What to fill in to get these cron fields. */
@@ -51,10 +55,10 @@ export function fromCron(cron: string): {
   cron?: string
 } {
   const [minute, hour, , , day] = cron.split(" ")
-  const text = describeCron(cron)
+  const isSimple = SIMPLE.test(cron)
   const time = `${hour?.padStart(2, "0")}:${minute?.padStart(2, "0")}`
   if (cron === "0 * * * *") return { every: "hour" }
-  if (text === cron) return { every: "custom", cron }
+  if (!isSimple) return { every: "custom", cron }
   return day === "*"
     ? { every: "day", time }
     : { every: "week", time, weekday: String(Number(day) % 7) }
@@ -75,21 +79,34 @@ export function splitWait(seconds: number) {
 }
 
 /** Says what a step does, such as "Wait 5 minutes". */
-export function describeStep(step: Step): string {
+export function describeStep(step: Step, t: Translate): string {
   switch (step.action) {
     case "start":
-      return "Start"
+      return t("Start")
     case "stop":
-      return "Stop"
+      return t("Stop")
     case "restart":
-      return "Restart"
+      return t("Restart")
     case "backup":
-      return "Back up"
+      return t("Back up")
     case "command":
-      return `Send ${step.command}`
+      return t("Send {command}", { command: step.command })
     case "wait": {
       const { amount, unit } = splitWait(step.seconds)
-      return `Wait ${amount} ${unit}${amount === 1 ? "" : "s"}`
+      if (unit === "hour") {
+        return t("{amount, plural, one {Wait # hour} other {Wait # hours}}", {
+          amount,
+        })
+      }
+      if (unit === "minute") {
+        return t(
+          "{amount, plural, one {Wait # minute} other {Wait # minutes}}",
+          { amount }
+        )
+      }
+      return t("{amount, plural, one {Wait # second} other {Wait # seconds}}", {
+        amount,
+      })
     }
   }
 }

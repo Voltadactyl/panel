@@ -1,9 +1,11 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useTranslate } from "@tolgee/react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useFormStatus } from "react-dom"
 
 import type { Captcha as Settings } from "@/lib/api"
+import { message } from "@/lib/i18n"
 
 /** All three providers work the same way. */
 type Widgets = {
@@ -49,11 +51,15 @@ function load(provider: Settings["provider"]): Promise<Widgets> {
 
 /** Proves that a person is filling in the form around it. */
 export function Captcha({ provider, site_key }: Settings) {
+  const { t } = useTranslate()
+
   const place = useRef<HTMLDivElement>(null)
   const reset = useRef<() => void>(undefined)
   const [answer, setAnswer] = useState("")
   const [error, setError] = useState<string>()
   const { pending } = useFormStatus()
+  // A change of language must not load it again.
+  const translated = useEffectEvent((text: string) => t(text))
 
   useEffect(() => {
     // Gets its own element, because a used one can't be used again.
@@ -71,12 +77,18 @@ export function Captcha({ provider, site_key }: Settings) {
           },
           "expired-callback": () => setAnswer(""),
           "error-callback": () =>
-            setError("The captcha doesn't work here. Check its site key."),
+            setError(
+              translated(
+                message("The captcha doesn't work here. Check its site key.")
+              )
+            ),
         })
         reset.current = () => widgets.reset(id)
       })
       .catch(() => {
-        if (!gone) setError("The captcha couldn't be loaded.")
+        if (!gone) {
+          setError(translated(message("The captcha couldn't be loaded.")))
+        }
       })
     return () => {
       gone = true

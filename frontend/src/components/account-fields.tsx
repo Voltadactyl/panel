@@ -1,3 +1,6 @@
+"use client"
+
+import { useTranslate } from "@tolgee/react"
 import { Field } from "@/components/action-form"
 
 export function NameFields({
@@ -7,10 +10,12 @@ export function NameFields({
   firstName?: string
   lastName?: string
 }) {
+  const { t } = useTranslate()
+
   return (
     <div className="grid gap-5 sm:grid-cols-2">
       <Field
-        label="First name"
+        label={t("First name")}
         name="first_name"
         required
         maxLength={60}
@@ -18,7 +23,7 @@ export function NameFields({
         defaultValue={firstName}
       />
       <Field
-        label="Last name"
+        label={t("Last name")}
         name="last_name"
         required
         maxLength={60}
@@ -31,11 +36,13 @@ export function NameFields({
 
 /** Everything a new account needs. */
 export function NewAccountFields() {
+  const { t } = useTranslate()
+
   return (
     <>
       <NameFields />
       <Field
-        label="Email"
+        label={t("Email")}
         name="email"
         type="email"
         required
@@ -43,22 +50,22 @@ export function NewAccountFields() {
         autoComplete="email"
       />
       <Field
-        label="Username"
+        label={t("Username")}
         name="username"
         required
         maxLength={32}
         autoComplete="username"
         autoCapitalize="none"
         spellCheck={false}
-        hint="Lowercase letters, numbers, hyphens and underscores"
+        hint={t("Lowercase letters, numbers, hyphens and underscores")}
       />
       <Field
-        label="Password"
+        label={t("Password")}
         name="password"
         type="password"
         required
         autoComplete="new-password"
-        hint="At least 12 characters"
+        hint={t("At least 12 characters")}
       />
     </>
   )

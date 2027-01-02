@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useRef, useState, useTransition } from "react"
 
 import { removePicture, savePicture, type FormState } from "@/app/actions"
@@ -15,6 +16,8 @@ export function PictureForm({
   id: number
   picture: string | null
 }) {
+  const { t } = useTranslate()
+
   const input = useRef<HTMLInputElement>(null)
   const [state, setState] = useState<FormState>({})
   const [pending, startTransition] = useTransition()
@@ -23,7 +26,9 @@ export function PictureForm({
     startTransition(async () => {
       const image = await cropPicture(file)
       if (!image) {
-        setState({ error: "This file isn't an image that your browser knows." })
+        setState({
+          error: t("This file isn't an image that your browser knows."),
+        })
         return
       }
       const form = new FormData()
@@ -46,7 +51,7 @@ export function PictureForm({
             type="file"
             accept="image/*"
             className="hidden"
-            aria-label="Profile picture"
+            aria-label={t("Profile picture")}
             onChange={({ target }) => {
               const file = target.files?.[0]
               // So that the same file can be picked again.
@@ -60,7 +65,7 @@ export function PictureForm({
             disabled={pending}
             onClick={() => input.current?.click()}
           >
-            {picture ? "Change picture" : "Upload picture"}
+            {picture ? t("Change picture") : t("Upload picture")}
           </Button>
           {picture && (
             <Button
@@ -72,7 +77,7 @@ export function PictureForm({
                 startTransition(async () => setState(await removePicture()))
               }
             >
-              Remove
+              {t("Remove")}
             </Button>
           )}
         </div>
@@ -83,8 +88,8 @@ export function PictureForm({
         ) : (
           <p role="status" className="mt-2 text-sm text-muted-foreground">
             {pending
-              ? "Saving…"
-              : "Any photo works. The middle is cut out as a circle."}
+              ? t("Saving…")
+              : t("Any photo works. The middle is cut out as a circle.")}
           </p>
         )}
       </div>

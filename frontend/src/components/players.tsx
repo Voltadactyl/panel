@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useCallback, useEffect, useState, useTransition } from "react"
 
 import type { FormState } from "@/app/actions"
@@ -21,6 +22,8 @@ type Submit = (action: PlayerAction, form: FormData) => Promise<FormState>
 
 /** Who's on a Minecraft server, and the lists of who may be and who may do what. */
 export function Players({ id, isRunning }: { id: number; isRunning: boolean }) {
+  const { t } = useTranslate()
+
   const [loaded, setLoaded] = useState<Result<Data>>()
   const [said, setSaid] = useState<{ answer?: string; error?: string }>()
   const [pending, startTransition] = useTransition()
@@ -44,7 +47,7 @@ export function Players({ id, isRunning }: { id: number; isRunning: boolean }) {
     }
   }, [id, isRunning])
 
-  if (!loaded) return <p className="text-muted-foreground">Loading…</p>
+  if (!loaded) return <p className="text-muted-foreground">{t("Loading…")}</p>
   if (!loaded.ok) return <p role="alert">{loaded.error}</p>
 
   const { online, problem, whitelist_on, whitelist, operators, banned } =
@@ -82,13 +85,19 @@ export function Players({ id, isRunning }: { id: number; isRunning: boolean }) {
     <>
       <section>
         <h2 className="text-xl font-bold">
-          Online{online && ` (${online.names.length} of ${online.most})`}
+          {online
+            ? t("Online ({count} of {most})", {
+                count: online.names.length,
+                most: online.most,
+              })
+            : t("Online")}
         </h2>
         <p
           role="status"
           className="mt-1 mb-4 min-h-6 break-words text-muted-foreground"
         >
-          {said?.answer && `The server said: ${said.answer}`}
+          {said?.answer &&
+            t("The server said: {answer}", { answer: said.answer })}
           {said?.error && (
             <span className="text-destructive">{said.error}</span>
           )}
@@ -97,11 +106,13 @@ export function Players({ id, isRunning }: { id: number; isRunning: boolean }) {
           <p>
             {isRunning
               ? problem
-              : "Start the server to see who's online and to change the lists below."}
+              : t(
+                  "Start the server to see who's online and to change the lists below."
+                )}
           </p>
         )}
         {online?.names.length === 0 && (
-          <p className="border-t pt-4">Nobody is playing right now.</p>
+          <p className="border-t pt-4">{t("Nobody is playing right now.")}</p>
         )}
         {online && online.names.length > 0 && (
           <ul className="border-t">
@@ -113,22 +124,22 @@ export function Players({ id, isRunning }: { id: number; isRunning: boolean }) {
                   key={name}
                   name={name}
                   about={[
-                    isOperator && "Operator",
-                    isListed && "On the whitelist",
+                    isOperator && t("Operator"),
+                    isListed && t("On the whitelist"),
                   ]
                     .filter(Boolean)
                     .join(", ")}
                 >
                   {isListed
                     ? button(
-                        "Take off whitelist",
+                        t("Take off whitelist"),
                         "remove_from_whitelist",
                         name
                       )
-                    : button("Whitelist", "add_to_whitelist", name)}
+                    : button(t("Whitelist"), "add_to_whitelist", name)}
                   {isOperator
-                    ? button("Remove operator", "remove_operator", name)
-                    : button("Make operator", "make_operator", name)}
+                    ? button(t("Remove operator"), "remove_operator", name)
+                    : button(t("Make operator"), "make_operator", name)}
                   <WithReason action="kick" player={name} submit={submit} />
                   <WithReason action="ban" player={name} submit={submit} />
                 </Row>
@@ -139,41 +150,43 @@ export function Players({ id, isRunning }: { id: number; isRunning: boolean }) {
       </section>
 
       <List
-        title="Whitelist"
+        title={t("Whitelist")}
         description={
           whitelist_on === null
-            ? "Only players on this list can join while it's on."
+            ? t("Only players on this list can join while it's on.")
             : whitelist_on
-              ? "It's on, so only players on this list and operators can join."
-              : "It's off, so everyone who isn't banned can join."
+              ? t(
+                  "It's on, so only players on this list and operators can join."
+                )
+              : t("It's off, so everyone who isn't banned can join.")
         }
         extra={
           whitelist_on === null
             ? null
             : whitelist_on
-              ? button("Turn off", "turn_off_whitelist")
-              : button("Turn on", "turn_on_whitelist")
+              ? button(t("Turn off"), "turn_off_whitelist")
+              : button(t("Turn on"), "turn_on_whitelist")
         }
         players={whitelist}
-        remove={(name) => button("Remove", "remove_from_whitelist", name)}
+        remove={(name) => button(t("Remove"), "remove_from_whitelist", name)}
         add={canAct && submit.bind(null, "add_to_whitelist")}
-        addLabel="Add to whitelist"
+        addLabel={t("Add to whitelist")}
       />
       <List
-        title="Operators"
-        description="They can use commands in the game."
+        title={t("Operators")}
+        description={t("They can use commands in the game.")}
         players={operators}
-        remove={(name) => button("Remove", "remove_operator", name)}
+        remove={(name) => button(t("Remove"), "remove_operator", name)}
         add={canAct && submit.bind(null, "make_operator")}
-        addLabel="Make operator"
+        addLabel={t("Make operator")}
       />
       <List
-        title="Banned"
-        description="They can't join."
+        title={t("Banned")}
+        description={t("They can't join.")}
         players={banned}
-        remove={(name) => button("Unban", "unban", name)}
+        remove={(name) => button(t("Unban"), "unban", name)}
         add={canAct && submit.bind(null, "ban")}
-        addLabel="Ban"
+        addLabel={t("Ban")}
         hasReason
       />
     </>
@@ -224,6 +237,8 @@ function List({
   addLabel: string
   hasReason?: boolean
 }) {
+  const { t } = useTranslate()
+
   return (
     <section>
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -249,7 +264,7 @@ function List({
           className="mt-5 max-w-md"
         >
           <Field
-            label="Player name"
+            label={t("Player name")}
             name="player"
             required
             maxLength={21}
@@ -265,13 +280,15 @@ function List({
 }
 
 function Reason() {
+  const { t } = useTranslate()
+
   return (
     <Field
-      label="Reason"
+      label={t("Reason")}
       name="reason"
       maxLength={200}
       autoComplete="off"
-      hint="Optional, the player sees this"
+      hint={t("Optional, the player sees this")}
     />
   )
 }
@@ -286,8 +303,10 @@ function WithReason({
   player: string
   submit: Submit
 }) {
+  const { t } = useTranslate()
+
   const [open, setOpen] = useState(false)
-  const label = action === "kick" ? "Kick" : "Ban"
+  const label = action === "kick" ? t("Kick") : t("Ban")
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -308,8 +327,10 @@ function WithReason({
           </DialogTitle>
           <DialogDescription>
             {action === "kick"
-              ? "They have to leave, but can join again right away."
-              : "They have to leave and can't join again until you unban them."}
+              ? t("They have to leave, but can join again right away.")
+              : t(
+                  "They have to leave and can't join again until you unban them."
+                )}
           </DialogDescription>
         </DialogHeader>
         <ActionForm

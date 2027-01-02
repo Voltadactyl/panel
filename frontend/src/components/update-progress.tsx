@@ -1,9 +1,12 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useEffect, useState } from "react"
 
 /** Waits until the panel is back, as its new version or as the one that was here before. */
 export function UpdateProgress({ to }: { to: string }) {
+  const { t } = useTranslate()
+
   const [isAway, setIsAway] = useState(false)
 
   useEffect(() => {
@@ -30,11 +33,14 @@ export function UpdateProgress({ to }: { to: string }) {
   return (
     <div role="status" className="max-w-xl bg-muted px-6 py-5">
       <p className="font-bold">
-        {isAway ? "Restarting the panel…" : `Downloading version ${to}…`}
+        {isAway
+          ? t("Restarting the panel…")
+          : t("Downloading version {to}…", { to })}
       </p>
       <p className="mt-1 text-muted-foreground">
-        This can take a few minutes. The page comes back by itself, and your
-        services keep running.
+        {t(
+          "This can take a few minutes. The page comes back by itself, and your services keep running."
+        )}
       </p>
     </div>
   )

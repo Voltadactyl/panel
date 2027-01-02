@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useState } from "react"
 
 import { forgotPassword, resetPassword } from "@/app/actions"
@@ -16,6 +17,8 @@ export function ForgotPassword({
   canEmail: boolean
   captcha: CaptchaSettings | null
 }) {
+  const { t } = useTranslate()
+
   const [username, setUsername] = useState("")
   const [step, setStep] = useState<"ask" | "sent" | "has code">(
     canEmail ? "ask" : "has code"
@@ -25,7 +28,7 @@ export function ForgotPassword({
     return (
       <>
         <p className="mb-6 text-muted-foreground">
-          We&apos;ll email you a code to choose a new one.
+          {t("We'll email you a code to choose a new one.")}
         </p>
         <ActionForm
           key="ask"
@@ -37,7 +40,7 @@ export function ForgotPassword({
             }
             return state
           }}
-          submitLabel="Send code"
+          submitLabel={t("Send code")}
         >
           <Username />
           {captcha && <Captcha {...captcha} />}
@@ -47,7 +50,7 @@ export function ForgotPassword({
           onClick={() => setStep("has code")}
           className="mt-8 font-medium underline underline-offset-4"
         >
-          I already have a code
+          {t("I already have a code")}
         </button>
       </>
     )
@@ -57,25 +60,29 @@ export function ForgotPassword({
     <>
       <p className="mb-6 text-muted-foreground">
         {step === "sent"
-          ? "If this account has a confirmed email address, a code is on its way. It works for 15 minutes."
+          ? t(
+              "If this account has a confirmed email address, a code is on its way. It works for 15 minutes."
+            )
           : canEmail
-            ? "Enter the code from the email, or the one an admin gave you."
-            : "This panel can't send email. Ask an admin for a code, which they can make in the admin panel."}
+            ? t("Enter the code from the email, or the one an admin gave you.")
+            : t(
+                "This panel can't send email. Ask an admin for a code, which they can make in the admin panel."
+              )}
       </p>
       <ActionForm
         key="reset"
         action={resetPassword}
-        submitLabel="Change password"
+        submitLabel={t("Change password")}
       >
         <Username defaultValue={username} />
         <CodeField />
         <Field
-          label="New password"
+          label={t("New password")}
           name="new_password"
           type="password"
           required
           autoComplete="new-password"
-          hint="At least 12 characters"
+          hint={t("At least 12 characters")}
         />
       </ActionForm>
       {canEmail && (
@@ -84,7 +91,7 @@ export function ForgotPassword({
           onClick={() => setStep("ask")}
           className="mt-8 font-medium underline underline-offset-4"
         >
-          Send a new code
+          {t("Send a new code")}
         </button>
       )}
     </>
@@ -92,9 +99,11 @@ export function ForgotPassword({
 }
 
 function Username({ defaultValue }: { defaultValue?: string }) {
+  const { t } = useTranslate()
+
   return (
     <Field
-      label="Username or email"
+      label={t("Username or email")}
       name="username"
       required
       defaultValue={defaultValue}

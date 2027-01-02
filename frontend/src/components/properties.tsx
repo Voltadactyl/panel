@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useEffect, useState } from "react"
 
 import { loadProperties, saveProperties } from "@/app/actions"
@@ -21,6 +22,8 @@ export function Properties({
   id: number
   canRestart: boolean
 }) {
+  const { t } = useTranslate()
+
   const [loaded, setLoaded] = useState<Result<Property[]>>()
   // Loaded here and not by the page, which reloads all the time.
   useEffect(() => {
@@ -33,12 +36,13 @@ export function Properties({
 
   return (
     <section>
-      <h2 className="text-xl font-bold">Minecraft settings</h2>
+      <h2 className="text-xl font-bold">{t("Minecraft settings")}</h2>
       <p className="mt-1 mb-6 max-w-xl text-muted-foreground">
-        These are in the file server.properties. The server uses changes once it
-        restarts.
+        {t(
+          "These are in the file server.properties. The server uses changes once it restarts."
+        )}
       </p>
-      {!loaded && <p className="text-muted-foreground">Loading…</p>}
+      {!loaded && <p className="text-muted-foreground">{t("Loading…")}</p>}
       {loaded && !loaded.ok && (
         <>
           <p role="alert" className="mb-4 max-w-xl">
@@ -51,7 +55,7 @@ export function Properties({
               setLoaded(await loadProperties(id))
             }}
           >
-            Try again
+            {t("Try again")}
           </Button>
         </>
       )}
@@ -78,6 +82,8 @@ function PropertiesForm({
   properties: Property[]
   onSave: () => Promise<void>
 }) {
+  const { t } = useTranslate()
+
   const known = properties.filter(({ label }) => label)
   const other = properties.filter(({ label }) => !label)
 
@@ -89,19 +95,20 @@ function PropertiesForm({
         if (state.saved) await onSave()
         return state
       }}
-      submitLabel="Save Minecraft settings"
-      savedMessage="Saved"
+      submitLabel={t("Save Minecraft settings")}
+      savedMessage={t("Saved")}
       className="gap-8"
     >
       <Fields properties={known} />
       {other.length > 0 && (
         <details>
           <summary className="cursor-pointer font-medium">
-            {other.length} more settings
+            {t("{length} more settings", { length: other.length })}
           </summary>
           <p className="mt-2 mb-6 max-w-xl text-sm text-muted-foreground">
-            The panel doesn&apos;t know these, so they have the names from the
-            file. The Minecraft Wiki explains what they do.
+            {t(
+              "The panel doesn't know these, so they have the names from the file. The Minecraft Wiki explains what they do."
+            )}
           </p>
           <Fields properties={other} />
         </details>
@@ -112,8 +119,8 @@ function PropertiesForm({
           name="restart"
           value="on"
           defaultChecked
-          label="Restart the server now"
-          hint="Players are disconnected for a moment."
+          label={t("Restart the server now")}
+          hint={t("Players are disconnected for a moment.")}
         />
       )}
     </ActionForm>

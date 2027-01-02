@@ -1,3 +1,4 @@
+import { getTranslate } from "@/lib/tolgee-server"
 import Link from "next/link"
 
 import { ServiceStatus } from "@/components/service-status"
@@ -11,17 +12,19 @@ import {
 } from "@/components/ui/table"
 import type { Service } from "@/lib/api"
 
-export function ServiceTable({ services }: { services: Service[] }) {
+export async function ServiceTable({ services }: { services: Service[] }) {
+  const t = await getTranslate()
+
   const manyNodes = services.some((service) => service.node)
 
   return (
     <Table className="text-base">
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className="pl-0">Name</TableHead>
-          <TableHead>Status</TableHead>
+          <TableHead className="pl-0">{t("Name")}</TableHead>
+          <TableHead>{t("Status")}</TableHead>
           {manyNodes && (
-            <TableHead className="hidden sm:table-cell">Node</TableHead>
+            <TableHead className="hidden sm:table-cell">{t("Node")}</TableHead>
           )}
         </TableRow>
       </TableHeader>
@@ -41,7 +44,7 @@ export function ServiceTable({ services }: { services: Service[] }) {
             </TableCell>
             {manyNodes && (
               <TableCell className="hidden whitespace-normal sm:table-cell">
-                {service.node ?? "This server"}
+                {service.node ?? t("This server")}
               </TableCell>
             )}
           </TableRow>

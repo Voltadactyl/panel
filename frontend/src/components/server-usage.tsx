@@ -1,3 +1,4 @@
+import { getTranslate } from "@/lib/tolgee-server"
 import { LoadError } from "@/components/load-error"
 import { Progress } from "@/components/ui/progress"
 import { type Server, type Usage } from "@/lib/api"
@@ -6,16 +7,18 @@ import { authedApi } from "@/lib/session"
 
 /** How busy the panel's own server is. */
 export async function ServerUsage() {
+  const t = await getTranslate()
+
   const result = await authedApi<Server>("/server")
   if (!result.ok) return <LoadError message={result.error} />
 
   const server = result.data
   const facts = [
-    ["Hostname", server.hostname],
-    ["System", server.os],
-    ["Kernel", server.kernel],
+    [t("Hostname"), server.hostname],
+    [t("System"), server.os],
+    [t("Kernel"), server.kernel],
     [
-      "Uptime",
+      t("Uptime"),
       server.uptime_seconds === null
         ? null
         : formatUptime(server.uptime_seconds),
@@ -30,15 +33,15 @@ export async function ServerUsage() {
           percent={server.cpu_percent}
           detail={`${server.cpu_count} ${server.cpu_count === 1 ? "core" : "cores"}`}
         />
-        <UsageMeter label="Memory" usage={server.memory} />
-        {server.disk && <UsageMeter label="Disk" usage={server.disk} />}
+        <UsageMeter label={t("Memory")} usage={server.memory} />
+        {server.disk && <UsageMeter label={t("Disk")} usage={server.disk} />}
       </div>
       <dl className="mt-12 grid gap-x-10 gap-y-6 bg-muted px-6 py-7 sm:grid-cols-2 sm:px-8">
         {facts.map(([label, value]) => (
           <div key={label}>
             <dt className="text-sm text-muted-foreground">{label}</dt>
             <dd className="mt-0.5 font-semibold break-words">
-              {value ?? "Unknown"}
+              {value ?? t("Unknown")}
             </dd>
           </div>
         ))}
@@ -47,12 +50,17 @@ export async function ServerUsage() {
   )
 }
 
-function UsageMeter({ label, usage }: { label: string; usage: Usage }) {
+async function UsageMeter({ label, usage }: { label: string; usage: Usage }) {
+  const t = await getTranslate()
+
   return (
     <Meter
       label={label}
       percent={usage.total > 0 ? (usage.used / usage.total) * 100 : 0}
-      detail={`${formatBytes(usage.used)} of ${formatBytes(usage.total)}`}
+      detail={t("{used} of {total}", {
+        used: formatBytes(usage.used),
+        total: formatBytes(usage.total),
+      })}
     />
   )
 }

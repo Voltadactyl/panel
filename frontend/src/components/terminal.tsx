@@ -1,11 +1,13 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import "@xterm/xterm/css/xterm.css"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 
 import { openTerminal } from "@/app/actions"
 import { Button } from "@/components/ui/button"
+import { message } from "@/lib/i18n"
 
 const THEME = {
   background: "#1c1a16",
@@ -32,10 +34,15 @@ export function Terminal({
   /** Something to add to the output. Each new object is added once. */
   extra?: { text: string }
 }) {
+  const { t } = useTranslate()
+
   const box = useRef<HTMLDivElement>(null)
   const current = useRef<{ write: (text: string) => void }>(null)
   const [attempt, setAttempt] = useState(0)
   const [ended, setEnded] = useState<string>()
+
+  // A change of language must not connect again.
+  const translated = useEffectEvent((text: string) => t(text))
 
   useEffect(() => {
     let cancelled = false
@@ -49,7 +56,9 @@ export function Terminal({
       ])
       if (cancelled) return
       if (!access.ticket) {
-        setEnded(access.error ?? "Couldn't open the terminal.")
+        setEnded(
+          access.error ?? translated(message("Couldn't open the terminal."))
+        )
         return
       }
 
@@ -90,7 +99,9 @@ export function Terminal({
       socket.onclose = () => {
         if (!cancelled)
           setEnded(
-            follows ? "The connection was lost." : "The terminal was closed."
+            follows
+              ? translated(message("The connection was lost."))
+              : translated(message("The terminal was closed."))
           )
       }
       if (follows) {
@@ -113,7 +124,8 @@ export function Terminal({
 
     if (box.current) {
       connect(box.current).catch(() => {
-        if (!cancelled) setEnded("Couldn't open the terminal.")
+        if (cancelled) return
+        setEnded(translated(message("Couldn't open the terminal.")))
       })
     }
     return () => {
@@ -131,7 +143,11 @@ export function Terminal({
       <div
         ref={box}
         role="group"
-        aria-label={`${follows ? "Output of" : "Terminal in"} ${name}`}
+        aria-label={
+          follows
+            ? t("Output of {name}", { name })
+            : t("Terminal in {name}", { name })
+        }
         className="h-96"
       />
       {ended && (
@@ -143,7 +159,7 @@ export function Terminal({
               setAttempt(attempt + 1)
             }}
           >
-            Open again
+            {t("Open again")}
           </Button>
         </div>
       )}

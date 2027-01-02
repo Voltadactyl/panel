@@ -1,8 +1,10 @@
 "use client"
 
+import { useShownPath } from "@/lib/use-language"
+import { useTranslate } from "@tolgee/react"
 import { DashboardSquare01Icon } from "@hugeicons/core-free-icons"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+
 import { Suspense } from "react"
 
 import { Icon } from "@/components/icon"
@@ -19,6 +21,8 @@ export function SiteHeader({
   /** Nothing while the panel doesn't know it yet. */
   brand?: Brand
 }) {
+  const { t } = useTranslate()
+
   return (
     <header className="bg-ink text-bone">
       <div className="mx-auto flex h-16 max-w-5xl items-center gap-x-2 px-5 sm:h-18 sm:gap-x-6 sm:px-8">
@@ -45,7 +49,7 @@ export function SiteHeader({
             </>
           )}
         </Link>
-        <nav aria-label="Main" className="flex h-full items-stretch">
+        <nav aria-label={t("Main")} className="flex h-full items-stretch">
           {/* The path isn't known yet while pages with an id are prerendered. */}
           <Suspense fallback={<ServicesLink />}>
             <CurrentServicesLink />
@@ -58,7 +62,7 @@ export function SiteHeader({
 }
 
 function CurrentServicesLink() {
-  const pathname = usePathname()
+  const pathname = useShownPath()
   return (
     <ServicesLink
       current={pathname === "/" || pathname.startsWith("/services/")}
@@ -75,6 +79,8 @@ function ServicesLink({
   current?: boolean
   hasLine?: boolean
 }) {
+  const { t } = useTranslate()
+
   return (
     <Link
       href="/"
@@ -86,7 +92,7 @@ function ServicesLink({
       )}
     >
       <Icon icon={DashboardSquare01Icon} className="hidden size-5 sm:block" />
-      Services
+      {t("Services")}
     </Link>
   )
 }

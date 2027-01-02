@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { useState, useTransition } from "react"
 
 import { makeResetCode, turnOffTwoFactorOf } from "@/app/actions"
@@ -25,6 +26,8 @@ export function LoginHelp({
   username: string
   twoFactor: boolean
 }) {
+  const { t } = useTranslate()
+
   const [made, setMade] = useState<{ error?: string; code?: string }>({})
   const [pending, startTransition] = useTransition()
 
@@ -32,25 +35,28 @@ export function LoginHelp({
     <Dialog onOpenChange={() => setMade({})}>
       <DialogTrigger
         render={
-          <Button variant="outline" aria-label={`Login help: ${username}`} />
+          <Button
+            variant="outline"
+            aria-label={t("Login help: {username}", { username })}
+          />
         }
       >
-        Login help
+        {t("Login help")}
       </DialogTrigger>
       <DialogContent className="p-5 sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="text-lg font-bold">
-            Help {username} log in
+            {t("Help {username} log in", { username })}
           </DialogTitle>
           <DialogDescription>
-            Make a code and give it to them. On the login page, they choose
-            &quot;Forgot your password?&quot; and enter it there. It works once,
-            for 24 hours.
+            {t(
+              'Make a code and give it to them. On the login page, they choose "Forgot your password?" and enter it there. It works once, for 24 hours.'
+            )}
           </DialogDescription>
         </DialogHeader>
         {made.code ? (
           <dl className="border-t">
-            <Copyable label="Code" value={made.code} secret={false} />
+            <Copyable label={t("Code")} value={made.code} secret={false} />
           </dl>
         ) : (
           <div>
@@ -60,7 +66,7 @@ export function LoginHelp({
                 startTransition(async () => setMade(await makeResetCode(id)))
               }
             >
-              Make a code
+              {t("Make a code")}
             </Button>
           </div>
         )}
@@ -72,12 +78,13 @@ export function LoginHelp({
         {twoFactor && (
           <div className={made.code ? undefined : "border-t pt-4"}>
             <p className="mb-3 text-sm text-muted-foreground">
-              Did they also lose their phone and recovery codes? Then turn off
-              two-factor login for them.
+              {t(
+                "Did they also lose their phone and recovery codes? Then turn off two-factor login for them."
+              )}
             </p>
             <ActionButton
               action={turnOffTwoFactorOf.bind(null, id)}
-              label="Turn off two-factor login"
+              label={t("Turn off two-factor login")}
             />
           </div>
         )}

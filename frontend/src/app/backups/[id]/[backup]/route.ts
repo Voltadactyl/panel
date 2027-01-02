@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server"
 
+import { say } from "@/lib/request-language"
 import { SESSION_COOKIE } from "@/lib/session-cookie"
 
 type Context = { params: Promise<{ id: string; backup: string }> }
@@ -8,7 +9,7 @@ type Context = { params: Promise<{ id: string; backup: string }> }
 export async function GET(request: NextRequest, { params }: Context) {
   const { id, backup } = await params
   const token = request.cookies.get(SESSION_COOKIE)?.value
-  if (!token) return new Response("Log in first.", { status: 401 })
+  if (!token) return new Response(await say("Log in first."), { status: 401 })
 
   const base = process.env.VOLTADACTYL_API_URL ?? "http://127.0.0.1:4000"
   let response: Response
@@ -22,13 +23,13 @@ export async function GET(request: NextRequest, { params }: Context) {
       }
     )
   } catch {
-    return new Response("The panel's backend can't be reached.", {
+    return new Response(await say("The panel's backend can't be reached."), {
       status: 502,
     })
   }
   if (!response.ok) {
     const body = await response.json().catch(() => undefined)
-    return new Response(body?.error ?? "The download failed.", {
+    return new Response(await say(body?.error ?? "The download failed."), {
       status: response.status,
     })
   }

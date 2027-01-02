@@ -1,5 +1,8 @@
 "use client"
 
+import { useShownPath } from "@/lib/use-language"
+import type { Translate } from "@/lib/i18n"
+import { T, useTranslate } from "@tolgee/react"
 import {
   Archive02Icon,
   ArchiveRestoreIcon,
@@ -16,8 +19,8 @@ import {
   Upload01Icon,
 } from "@hugeicons/core-free-icons"
 import Link from "next/link"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { Fragment, useEffect, useRef, useState } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
+import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react"
 
 import {
   fetchFile,
@@ -101,7 +104,9 @@ function Folder({
   path: string
   onWings: boolean
 }) {
-  const base = usePathname()
+  const { t } = useTranslate()
+
+  const base = useShownPath()
   const [data, setData] = useState<Data>()
   const [error, setError] = useState<string>()
   const [version, setVersion] = useState(0)
@@ -115,6 +120,10 @@ function Folder({
   const [search, setSearch] = useState<{ text: string; found?: FoundFile[] }>()
   const picker = useRef<HTMLInputElement>(null)
 
+  const failed = useEffectEvent(() =>
+    setError(t("Couldn't load the files. Try again."))
+  )
+
   useEffect(() => {
     let cancelled = false
     listFiles(id, path).then(
@@ -123,7 +132,7 @@ function Folder({
         if (result.ok) setData(result.data)
         setError(result.ok ? undefined : result.error)
       },
-      () => !cancelled && setError("Couldn't load the files. Try again.")
+      () => !cancelled && failed()
     )
     return () => {
       cancelled = true
@@ -166,7 +175,7 @@ function Folder({
     setSearch({ text })
     const result = await searchFiles(id, data.path, text).catch(() => ({
       ok: false as const,
-      error: "The search didn't work. Try again.",
+      error: t("The search didn't work. Try again."),
     }))
     setSearch(result.ok ? { text, found: result.data } : undefined)
     if (!result.ok) setError(result.error)
@@ -186,21 +195,38 @@ function Folder({
     )
     if (
       taken.length > 0 &&
-      !confirm(`Replace ${taken.map(({ name }) => name).join(", ")}?`)
+      !confirm(
+        t("Replace {names}?", {
+          names: taken.map(({ name }) => name).join(", "),
+        })
+      )
     ) {
       return
     }
     setError(undefined)
     for (const [index, file] of files.entries()) {
-      const count = files.length > 1 ? ` (${index + 1} of ${files.length})` : ""
+      const count =
+        files.length > 1
+          ? t(" ({value} of {length})", {
+              value: index + 1,
+              length: files.length,
+            })
+          : ""
       const show = (percent: number) =>
-        setUpload(`Uploading ${file.name}${count}: ${percent}%`)
+        setUpload(
+          t("Uploading {name}{count}: {percent}%", {
+            name: file.name,
+            count,
+            percent,
+          })
+        )
       show(0)
       const failed = await uploadFile(
         id,
         join(data.path, file.name),
         file,
-        show
+        show,
+        t
       )
       if (failed) {
         setError(`${file.name}: ${failed}`)
@@ -214,7 +240,7 @@ function Folder({
   return (
     <section
       onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return
+        if (!event.dataTransfer.types.includes(t("Files"))) return
         event.preventDefault()
         setDragging(true)
       }}
@@ -227,34 +253,34 @@ function Folder({
       className={cn(dragging && "outline-3 outline-offset-8 outline-primary")}
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        <h2 className="text-xl font-bold">Files</h2>
+        <h2 className="text-xl font-bold">{t("Files")}</h2>
         {data && (
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => setTask({ kind: "file" })}>
               <Icon icon={FileAddIcon} />
-              New file
+              {t("New file")}
             </Button>
             <Button
               variant="outline"
               onClick={() => setTask({ kind: "folder" })}
             >
               <Icon icon={FolderAddIcon} />
-              New folder
+              {t("New folder")}
             </Button>
             <Button variant="outline" onClick={() => setTask({ kind: "link" })}>
               <Icon icon={Link01Icon} />
-              From a link
+              {t("From a link")}
             </Button>
             <Button disabled={!!upload} onClick={() => picker.current?.click()}>
               <Icon icon={Upload01Icon} />
-              Upload
+              {t("Upload")}
             </Button>
             <input
               ref={picker}
               type="file"
               multiple
               hidden
-              aria-label="Files to upload"
+              aria-label={t("Files to upload")}
               onChange={({ target }) => {
                 const files = [...(target.files ?? [])]
                 // Otherwise the same file can't be chosen again.
@@ -278,7 +304,7 @@ function Folder({
               onClick={() => setTask({ kind: "zip", names: picked })}
             >
               <Icon icon={Archive02Icon} />
-              Zip {picked.length} selected
+              {t("Zip {length} selected", { length: picked.length })}
             </Button>
           )}
         </SearchBar>
@@ -310,10 +336,10 @@ function Folder({
           }
         />
       ) : !data ? (
-        !error && <p className="text-muted-foreground">Loading files…</p>
+        !error && <p className="text-muted-foreground">{t("Loading files…")}</p>
       ) : data.entries.length === 0 ? (
         <p className="bg-muted px-6 py-10 text-muted-foreground">
-          This folder is empty. Drop files here to upload them.
+          {t("This folder is empty. Drop files here to upload them.")}
         </p>
       ) : (
         <Table className="table-fixed text-base">
@@ -321,18 +347,18 @@ function Folder({
             <TableRow className="hover:bg-transparent">
               <TableHead className="w-9 pl-0">
                 <Check
-                  label="Select everything"
+                  label={t("Select everything")}
                   checked={picked.length === names.length}
                   onChange={(checked) => setChosen(checked ? names : [])}
                 />
               </TableHead>
-              <TableHead className="pl-0">Name</TableHead>
-              <TableHead className="w-24 text-right">Size</TableHead>
+              <TableHead className="pl-0">{t("Name")}</TableHead>
+              <TableHead className="w-24 text-right">{t("Size")}</TableHead>
               <TableHead className="hidden w-44 sm:table-cell">
-                Changed
+                {t("Changed")}
               </TableHead>
               <TableHead className="w-12 pr-0">
-                <span className="sr-only">Actions</span>
+                <span className="sr-only">{t("Actions")}</span>
               </TableHead>
             </TableRow>
           </TableHeader>
@@ -349,7 +375,7 @@ function Folder({
                 <TableRow key={entry.name} className="hover:bg-transparent">
                   <TableCell className="pl-0">
                     <Check
-                      label={`Select ${entry.name}`}
+                      label={t("Select {name}", { name: entry.name })}
                       checked={picked.includes(entry.name)}
                       onChange={(checked) =>
                         setChosen(
@@ -450,6 +476,8 @@ function SearchBar({
   pending: boolean
   children: React.ReactNode
 }) {
+  const { t } = useTranslate()
+
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2">
       {find && (
@@ -465,8 +493,8 @@ function SearchBar({
           <Input
             name="text"
             type="search"
-            aria-label="Search in this folder"
-            placeholder="Search names and text in this folder"
+            aria-label={t("Search in this folder")}
+            placeholder={t("Search names and text in this folder")}
             minLength={2}
             maxLength={60}
             autoComplete="off"
@@ -477,7 +505,7 @@ function SearchBar({
           />
           <Button type="submit" variant="outline" disabled={pending}>
             <Icon icon={Search01Icon} />
-            {pending ? "Searching…" : "Search"}
+            {pending ? t("Searching…") : t("Search")}
           </Button>
         </form>
       )}
@@ -495,16 +523,18 @@ function Results({
   folder: string
   href: (found: FoundFile) => string
 }) {
-  if (!found) return <p className="text-muted-foreground">Searching…</p>
+  const { t } = useTranslate()
+
+  if (!found) return <p className="text-muted-foreground">{t("Searching…")}</p>
   if (found.length === 0) {
     return (
       <p className="bg-muted px-6 py-10 break-words text-muted-foreground">
-        Nothing in this folder has “{text}” in it.
+        {t("Nothing in this folder has “{text}” in it.", { text })}
       </p>
     )
   }
   return (
-    <ul aria-label="Search results" className="divide-y border-y">
+    <ul aria-label={t("Search results")} className="divide-y border-y">
       {found.map((one) => (
         <li key={`${one.path} ${one.line}`} className="py-2.5">
           <span className="flex items-center gap-2.5">
@@ -522,7 +552,14 @@ function Results({
           </span>
           {one.line !== null && (
             <p className="mt-1 pl-7.5 text-sm break-all text-muted-foreground">
-              Line {one.line}: <span className="font-mono">{one.text}</span>
+              <T
+                keyName={"Line {line}: <b>{text}</b>"}
+                params={{
+                  line: one.line,
+                  text: one.text,
+                  b: <span className="font-mono" />,
+                }}
+              />
             </p>
           )}
         </li>
@@ -532,6 +569,8 @@ function Results({
 }
 
 function Trail({ data, href }: { data: Data; href: (path: string) => string }) {
+  const { t } = useTranslate()
+
   const steps = trail(data.path, data.folders)
   const others = data.folders.filter((folder) => folder !== steps[0].path)
   const link =
@@ -539,7 +578,7 @@ function Trail({ data, href }: { data: Data; href: (path: string) => string }) {
 
   return (
     <div className="mb-3 flex flex-wrap justify-between gap-x-6 gap-y-1">
-      <nav aria-label="Folder" className="flex flex-wrap gap-x-1.5">
+      <nav aria-label={t("Folder")} className="flex flex-wrap gap-x-1.5">
         {steps.map((step, index) =>
           index === steps.length - 1 ? (
             <span key={step.path} aria-current="page" className="break-all">
@@ -559,7 +598,7 @@ function Trail({ data, href }: { data: Data; href: (path: string) => string }) {
       </nav>
       {others.length > 0 && (
         <p className="flex flex-wrap gap-x-3 text-muted-foreground">
-          Other folders
+          {t("Other folders")}
           {others.map((folder) => (
             <Link
               key={folder}
@@ -585,6 +624,8 @@ function Actions({
   download: string
   choose: (task: Task) => void
 }) {
+  const { t } = useTranslate()
+
   const item = "cursor-pointer gap-2 px-2.5 py-1.5"
   return (
     <DropdownMenu>
@@ -593,7 +634,7 @@ function Actions({
           <Button
             variant="ghost"
             size="icon"
-            aria-label={`Actions for ${entry.name}`}
+            aria-label={t("Actions for {name}", { name: entry.name })}
           />
         }
       >
@@ -606,7 +647,7 @@ function Actions({
             render={<a href={download} download />}
           >
             <Icon icon={Download01Icon} />
-            Download
+            {t("Download")}
           </DropdownMenuItem>
         )}
         <DropdownMenuItem
@@ -614,7 +655,7 @@ function Actions({
           onClick={() => choose({ kind: "zip", names: [entry.name] })}
         >
           <Icon icon={Archive02Icon} />
-          Zip
+          {t("Zip")}
         </DropdownMenuItem>
         {entry.kind === "file" && isArchive(entry.name) && (
           <DropdownMenuItem
@@ -622,7 +663,7 @@ function Actions({
             onClick={() => choose({ kind: "unzip", entry })}
           >
             <Icon icon={ArchiveRestoreIcon} />
-            Unpack
+            {t("Unpack")}
           </DropdownMenuItem>
         )}
         <DropdownMenuItem
@@ -630,7 +671,7 @@ function Actions({
           onClick={() => choose({ kind: "rename", entry })}
         >
           <Icon icon={PencilEdit02Icon} />
-          Rename or move
+          {t("Rename or move")}
         </DropdownMenuItem>
         <DropdownMenuItem
           variant="destructive"
@@ -638,7 +679,7 @@ function Actions({
           onClick={() => choose({ kind: "delete", entry })}
         >
           <Icon icon={Delete02Icon} />
-          Delete
+          {t("Delete")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -673,8 +714,10 @@ function TaskDialog({
   /** Shows how the work that just started goes. */
   follow: () => void
 }) {
+  const { t } = useTranslate()
+
   const router = useRouter()
-  const base = usePathname()
+  const base = useShownPath()
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState(false)
 
@@ -711,7 +754,7 @@ function TaskDialog({
     }
     setPending(true)
     const { error } = await outcome.catch(() => ({
-      error: "That didn't work. Try again.",
+      error: t("That didn't work. Try again."),
     }))
     setPending(false)
     setError(error)
@@ -724,24 +767,28 @@ function TaskDialog({
   const text =
     task &&
     {
-      file: { title: "New file", button: "Continue" },
-      folder: { title: "New folder", button: "Add folder" },
-      link: { title: "Download from a link", button: "Download" },
+      file: { title: t("New file"), button: t("Continue") },
+      folder: { title: t("New folder"), button: t("Add folder") },
+      link: { title: t("Download from a link"), button: t("Download") },
       zip: {
         title:
           "names" in task && task.names.length === 1
-            ? `Zip ${task.names[0]}`
-            : "Zip the selected files",
-        button: "Zip",
+            ? t("Zip {value}", { value: task.names[0] })
+            : t("Zip the selected files"),
+        button: t("Zip"),
       },
       unzip: {
-        title: `Unpack ${"entry" in task ? task.entry.name : ""}`,
-        button: "Unpack",
+        title: t("Unpack {name}", {
+          name: "entry" in task ? task.entry.name : "",
+        }),
+        button: t("Unpack"),
       },
-      rename: { title: "Rename or move", button: "Save" },
+      rename: { title: t("Rename or move"), button: t("Save") },
       delete: {
-        title: `Delete ${"entry" in task ? task.entry.name : ""}?`,
-        button: "Delete",
+        title: t("Delete {name}?", {
+          name: "entry" in task ? task.entry.name : "",
+        }),
+        button: t("Delete"),
       },
     }[task.kind]
 
@@ -754,8 +801,10 @@ function TaskDialog({
             {task.kind === "delete" ? (
               <DialogDescription>
                 {task.entry.kind === "folder"
-                  ? "This permanently deletes the folder with everything in it."
-                  : "This can't be undone."}
+                  ? t(
+                      "This permanently deletes the folder with everything in it."
+                    )
+                  : t("This can't be undone.")}
               </DialogDescription>
             ) : (
               <>
@@ -763,7 +812,7 @@ function TaskDialog({
                   <Input
                     name="url"
                     type="url"
-                    aria-label="Link"
+                    aria-label={t("Link")}
                     placeholder="https://example.com/world.zip"
                     required
                     maxLength={4000}
@@ -774,9 +823,9 @@ function TaskDialog({
                 <Input
                   key={task.kind}
                   name="name"
-                  aria-label={task.kind === "unzip" ? "Folder" : "Name"}
+                  aria-label={task.kind === "unzip" ? t("Folder") : t("Name")}
                   placeholder={
-                    task.kind === "link" ? "Name (optional)" : undefined
+                    task.kind === "link" ? t("Name (optional)") : undefined
                   }
                   required={task.kind !== "link" && task.kind !== "unzip"}
                   maxLength={1000}
@@ -788,19 +837,21 @@ function TaskDialog({
                 />
                 {task.kind === "link" && (
                   <DialogDescription>
-                    The server downloads it straight into this folder.
+                    {t("The server downloads it straight into this folder.")}
                   </DialogDescription>
                 )}
                 {task.kind === "unzip" && (
                   <DialogDescription>
-                    The folder to unpack it into. Leave this empty to use the
-                    folder it&apos;s in. Files with the same name are replaced.
+                    {t(
+                      "The folder to unpack it into. Leave this empty to use the folder it's in. Files with the same name are replaced."
+                    )}
                   </DialogDescription>
                 )}
                 {task.kind === "rename" && (
                   <DialogDescription>
-                    To move it, type the full path, such as{" "}
-                    {join(folder, "backups")}/{task.entry.name}.
+                    {t("To move it, type the full path, such as {path}.", {
+                      path: `${join(folder, "backups")}/${task.entry.name}`,
+                    })}
                   </DialogDescription>
                 )}
               </>
@@ -812,14 +863,14 @@ function TaskDialog({
             )}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={dismiss}>
-                Cancel
+                {t("Cancel")}
               </Button>
               <Button
                 type="submit"
                 variant={task.kind === "delete" ? "destructive" : "default"}
                 disabled={pending}
               >
-                {pending ? "One moment…" : text.button}
+                {pending ? t("One moment…") : text.button}
               </Button>
             </div>
           </form>
@@ -830,13 +881,19 @@ function TaskDialog({
 }
 
 function Editor({ id, path }: { id: number; path: string }) {
-  const base = usePathname()
+  const { t } = useTranslate()
+
+  const base = useShownPath()
   const [saved, setSaved] = useState<string>()
   const [text, setText] = useState("")
   const [isNew, setNew] = useState(false)
   const [error, setError] = useState<string>()
   const [pending, setPending] = useState(false)
   const changed = saved !== undefined && (text !== saved || isNew)
+
+  const failed = useEffectEvent(() =>
+    setError(t("Couldn't load the file. Try again."))
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -850,7 +907,7 @@ function Editor({ id, path }: { id: number; path: string }) {
         setSaved(text)
         setText(text)
       },
-      () => !cancelled && setError("Couldn't load the file. Try again.")
+      () => !cancelled && failed()
     )
     return () => {
       cancelled = true
@@ -869,7 +926,7 @@ function Editor({ id, path }: { id: number; path: string }) {
     setPending(true)
     const sent = text
     const { error } = await saveFile(id, path, sent).catch(() => ({
-      error: "Couldn't save the file. Try again.",
+      error: t("Couldn't save the file. Try again."),
     }))
     setPending(false)
     setError(error)
@@ -892,18 +949,18 @@ function Editor({ id, path }: { id: number; path: string }) {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span role="status" className="mr-2 text-sm text-muted-foreground">
-            {saved !== undefined && (changed ? "Not saved yet" : "Saved")}
+            {saved !== undefined && (changed ? t("Not saved yet") : t("Saved"))}
           </span>
           <Link
             href={`${base}?${new URLSearchParams({ path: parent(path) })}`}
             onNavigate={(event) => {
-              if (changed && !confirm("Leave without saving?")) {
+              if (changed && !confirm(t("Leave without saving?"))) {
                 event.preventDefault()
               }
             }}
             className={cn(buttonVariants({ variant: "outline" }))}
           >
-            Back to files
+            {t("Back to files")}
           </Link>
           {!isNew && (
             <a
@@ -912,11 +969,11 @@ function Editor({ id, path }: { id: number; path: string }) {
               className={cn(buttonVariants({ variant: "outline" }))}
             >
               <Icon icon={Download01Icon} />
-              Download
+              {t("Download")}
             </a>
           )}
           <Button disabled={!changed || pending} onClick={save}>
-            {pending ? "Saving…" : "Save"}
+            {pending ? t("Saving…") : t("Save")}
           </Button>
         </div>
       </div>
@@ -929,10 +986,10 @@ function Editor({ id, path }: { id: number; path: string }) {
         </p>
       )}
       {saved === undefined ? (
-        !error && <p className="text-muted-foreground">Loading file…</p>
+        !error && <p className="text-muted-foreground">{t("Loading file…")}</p>
       ) : (
         <textarea
-          aria-label={`Text of ${path}`}
+          aria-label={t("Text of {path}", { path })}
           value={text}
           onChange={({ target }) => setText(target.value)}
           onKeyDown={(event) => {
@@ -961,7 +1018,8 @@ function uploadFile(
   id: number,
   path: string,
   file: File,
-  progress: (percent: number) => void
+  progress: (percent: number) => void,
+  t: Translate
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     // Unlike fetch, this tells how much is already sent.
@@ -975,9 +1033,9 @@ function uploadFile(
       resolve(
         request.status < 400
           ? undefined
-          : (request.response?.error ?? "The upload failed.")
+          : (request.response?.error ?? t("The upload failed."))
       )
-    request.onerror = () => resolve("The upload was cut short.")
+    request.onerror = () => resolve(t("The upload was cut short."))
     request.send(file)
   })
 }

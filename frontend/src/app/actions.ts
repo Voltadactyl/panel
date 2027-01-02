@@ -4,22 +4,23 @@ import { refresh } from "next/cache"
 import { redirect } from "next/navigation"
 import { renderSVG } from "uqr"
 
-import {
-  api,
-  type Addons,
-  type AddonSource,
-  type Address,
-  type FileTask,
-  type Folder,
-  type FoundFile,
-  type PlayerAction,
-  type Players,
-  type Property,
-  type Result,
-  type Step,
+import type {
+  Addons,
+  AddonSource,
+  Address,
+  FileTask,
+  Folder,
+  FoundFile,
+  PlayerAction,
+  Players,
+  Property,
+  Result,
+  Step,
 } from "@/lib/api"
+import { say } from "@/lib/request-language"
 import { toCron } from "@/lib/schedule"
 import {
+  api,
   authedApi,
   endSession,
   readTicket,
@@ -75,7 +76,7 @@ function readPort(value: string) {
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null
 }
 
-const BAD_PORT = "Enter a port from 1 to 65535."
+const badPort = () => say("Enter a port from 1 to 65535.")
 
 /** Reads how a service should be reached from outside. */
 async function readAccess(
@@ -85,10 +86,14 @@ async function readAccess(
   | { public_port: number | null; domain: string; extra_ports?: string }
 > {
   const public_port = values.public_port ? readPort(values.public_port) : null
-  if (values.public_port && !public_port) return { error: BAD_PORT }
+  if (values.public_port && !public_port) return { error: await badPort() }
   const domain = values.domain ?? ""
   if (domain.toLowerCase() === (await serverName())) {
-    return { error: "This panel already uses that domain. Pick another one." }
+    return {
+      error: await say(
+        "This panel already uses that domain. Pick another one."
+      ),
+    }
   }
   return { public_port, domain, extra_ports: values.extra_ports }
 }
@@ -155,7 +160,7 @@ export async function saveCompose(
 ): Promise<FormState> {
   const values = read(form)
   const port = values.port ? readPort(values.port) : undefined
-  if (port === null) return failed(BAD_PORT, values)
+  if (port === null) return failed(await badPort(), values)
   const body = { compose: values.compose, main: values.main, port }
   const path = `/services/${Number(id)}/compose`
   return finish(await authedApi(path, { method: "PUT", body }), values)
@@ -226,7 +231,7 @@ export async function addService(
 ): Promise<FormState> {
   const values = read(form)
   const port = values.port ? readPort(values.port) : undefined
-  if (port === null) return failed(BAD_PORT, values)
+  if (port === null) return failed(await badPort(), values)
   const access = await readAccess(values)
   if ("error" in access) return failed(access.error, values)
   const result = await authedApi<{ id: number }>("/services", {
@@ -620,7 +625,8 @@ export async function saveProfile(form: FormData): Promise<FormState> {
 
 export async function savePicture(form: FormData): Promise<FormState> {
   const body = form.get("picture")
-  if (!(body instanceof File) || !body.size) return failed("Pick an image.")
+  if (!(body instanceof File) || !body.size)
+    return failed(await say("Pick an image."))
   return finish(await authedApi("/account/picture", { method: "PUT", body }))
 }
 
@@ -681,7 +687,7 @@ export async function removeApiKey(id: number): Promise<FormState> {
 export async function addWings(form: FormData): Promise<FormState> {
   const values = read(form)
   const sftp_port = readPort(values.sftp_port)
-  if (!sftp_port) return failed(BAD_PORT, values)
+  if (!sftp_port) return failed(await badPort(), values)
   const behind_proxy = values.behind_proxy === "on"
   const body = { ...values, sftp_port, behind_proxy }
   const result = await authedApi<{ id: number }>("/nodes/wings", {
@@ -721,7 +727,7 @@ export async function setSignup(enabled: boolean): Promise<FormState> {
 export async function saveSmtp(form: FormData): Promise<FormState> {
   const values = read(form)
   const port = readPort(values.port)
-  if (!port) return failed(BAD_PORT, values)
+  if (!port) return failed(await badPort(), values)
   const body = { ...values, port }
   return finish(
     await authedApi("/settings/smtp", { method: "PUT", body }),
@@ -771,7 +777,7 @@ export async function saveAddress(
   const label = name.trim()
   const values = { place, name, own }
   if (place === "own" ? !own.trim() : place && !label) {
-    return failed("Enter a name, or choose None.", values)
+    return failed(await say("Enter a name, or choose None."), values)
   }
   const address = place === "own" ? own : place ? `${label}.${place}` : ""
   const path = `/services/${Number(id)}/address`
@@ -830,7 +836,8 @@ export async function saveBrandName(form: FormData): Promise<FormState> {
 
 export async function saveLogo(form: FormData): Promise<FormState> {
   const body = form.get("logo")
-  if (!(body instanceof File) || !body.size) return failed("Pick an image.")
+  if (!(body instanceof File) || !body.size)
+    return failed(await say("Pick an image."))
   return finish(await authedApi("/settings/logo", { method: "PUT", body }))
 }
 

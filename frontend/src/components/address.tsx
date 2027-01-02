@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useTranslate } from "@tolgee/react"
+import { useEffect, useEffectEvent, useState } from "react"
 
 import { checkAddress } from "@/app/actions"
 import { Field, SelectField } from "@/components/action-form"
@@ -17,6 +18,8 @@ export function AddressFields({
   suggestion: string
   domains: Domain[]
 }) {
+  const { t } = useTranslate()
+
   const domain = domains
     .map(({ domain }) => domain)
     .filter((domain) => address?.endsWith(`.${domain}`))
@@ -26,25 +29,27 @@ export function AddressFields({
   return (
     <>
       <SelectField
-        label="Domain"
+        label={t("Domain")}
         name="place"
         defaultValue={place}
         onChange={setPlace}
         hint={
           domains.length === 0
-            ? "Under Admin, Domains, you can add one that names every game server by itself."
+            ? t(
+                "Under Admin, Domains, you can add one that names every game server by itself."
+              )
             : undefined
         }
       >
-        <option value="">None, only the IP address and port</option>
+        <option value="">{t("None, only the IP address and port")}</option>
         {domains.map(({ id, domain }) => (
           <option key={id}>{domain}</option>
         ))}
-        <option value="own">Another domain</option>
+        <option value="own">{t("Another domain")}</option>
       </SelectField>
       {place === "own" ? (
         <Field
-          label="Address"
+          label={t("Address")}
           name="own"
           required
           maxLength={253}
@@ -54,13 +59,15 @@ export function AddressFields({
           spellCheck={false}
           placeholder="play.example.com"
           defaultValue={address && !domain ? address : undefined}
-          hint="A domain from any provider. After saving, the panel shows which DNS records to add there."
+          hint={t(
+            "A domain from any provider. After saving, the panel shows which DNS records to add there."
+          )}
         />
       ) : (
         place && (
           <Field
             key={place}
-            label="Name"
+            label={t("Name")}
             name="name"
             required
             maxLength={63}
@@ -70,7 +77,7 @@ export function AddressFields({
             defaultValue={
               domain ? address?.slice(0, -domain.length - 1) : suggestion
             }
-            hint={`Goes in front of .${place}`}
+            hint={t("Goes in front of .{place}", { place })}
           />
         )
       )}
@@ -80,8 +87,11 @@ export function AddressFields({
 
 /** Whether a game server's name works, and the DNS records to add if the panel can't. */
 export function AddressStatus({ id }: { id: number }) {
+  const { t } = useTranslate()
+
   const [address, setAddress] = useState<Address | null>()
   const [error, setError] = useState<string>()
+  const failed = useEffectEvent(() => t("Couldn't check the address."))
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
@@ -89,7 +99,7 @@ export function AddressStatus({ id }: { id: number }) {
     async function look() {
       const result = await checkAddress(id).catch(() => ({
         ok: false as const,
-        error: "Couldn't check the address.",
+        error: failed(),
       }))
       if (cancelled) return
       if (result.ok) setAddress(result.data)
@@ -120,19 +130,23 @@ export function AddressStatus({ id }: { id: number }) {
     return (
       <p role="status" className="mt-6 max-w-xl text-muted-foreground">
         {address.is_ready
-          ? "The DNS records are in place. A new name can take a few minutes to work everywhere."
-          : "Making the DNS records…"}
+          ? t(
+              "The DNS records are in place. A new name can take a few minutes to work everywhere."
+            )
+          : t("Making the DNS records…")}
       </p>
     )
   }
 
   return (
     <div className="mt-8">
-      <h3 className="font-semibold">DNS records for this address</h3>
+      <h3 className="font-semibold">{t("DNS records for this address")}</h3>
       <p role="status" className="mt-1 mb-4 max-w-xl text-muted-foreground">
         {address.is_ready
-          ? "They all work, so players can join with this address."
-          : "Add these where the domain is managed. It can take a while before changes there are seen here. At Cloudflare, turn the proxy off for them."}
+          ? t("They all work, so players can join with this address.")
+          : t(
+              "Add these where the domain is managed. It can take a while before changes there are seen here. At Cloudflare, turn the proxy off for them."
+            )}
       </p>
       <div className="grid gap-6">
         {address.records.map((record) => (
@@ -144,13 +158,15 @@ export function AddressStatus({ id }: { id: number }) {
 }
 
 function DnsRecord({ record }: { record: Address["records"][number] }) {
+  const { t } = useTranslate()
+
   const { type, name, value, is_right, found } = record
   const [priority, weight, port, target] = value.split(" ")
 
   return (
     <section aria-label={`${type} record`}>
       <p className="flex flex-wrap items-baseline gap-x-3">
-        <span className="font-semibold">{type} record</span>
+        <span className="font-semibold">{t("{type} record", { type })}</span>
         <span className="flex items-center gap-2 text-sm">
           <span
             aria-hidden
@@ -161,29 +177,29 @@ function DnsRecord({ record }: { record: Address["records"][number] }) {
             }
           />
           {is_right
-            ? "Works"
+            ? t("Works")
             : found
-              ? "Leads somewhere else"
-              : "Not found yet"}
+              ? t("Leads somewhere else")
+              : t("Not found yet")}
         </span>
       </p>
       {found && (
         <p className="mt-1 text-sm break-all text-muted-foreground">
-          Now it says {found}
+          {t("Now it says {found}", { found })}
         </p>
       )}
       <dl className="mt-2 border-t">
-        <Copyable label="Name" value={name} secret={false} />
+        <Copyable label={t("Name")} value={name} secret={false} />
         {type === "SRV" ? (
           <>
-            <Copyable label="Priority" value={priority} secret={false} />
-            <Copyable label="Weight" value={weight} secret={false} />
-            <Copyable label="Port" value={port} secret={false} />
-            <Copyable label="Target" value={target} secret={false} />
+            <Copyable label={t("Priority")} value={priority} secret={false} />
+            <Copyable label={t("Weight")} value={weight} secret={false} />
+            <Copyable label={t("Port")} value={port} secret={false} />
+            <Copyable label={t("Target")} value={target} secret={false} />
           </>
         ) : (
           <Copyable
-            label={type === "CNAME" ? "Target" : "IP address"}
+            label={type === "CNAME" ? t("Target") : t("IP address")}
             value={value}
             secret={false}
           />

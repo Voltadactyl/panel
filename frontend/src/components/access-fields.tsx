@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import Link from "next/link"
 import { useState } from "react"
 
@@ -33,6 +34,8 @@ export function AccessFields({
   | { /** The nodes to choose from. */ nodes: Node[] }
   | { /** The node it already runs on. */ node: number }
 )) {
+  const { t } = useTranslate()
+
   const nodes = "nodes" in placement ? placement.nodes : []
   const [chosen, setChosen] = useState(
     "node" in placement
@@ -50,7 +53,7 @@ export function AccessFields({
     <>
       {nodes.length > (isMove ? 0 : 1) && (
         <SelectField
-          label="Node"
+          label={t("Node")}
           name="node_id"
           defaultValue={String(chosen)}
           onChange={(id) => setChosen(Number(id))}
@@ -64,7 +67,7 @@ export function AccessFields({
       )}
       {withDomain && (
         <Field
-          label="Domain (optional)"
+          label={t("Domain (optional)")}
           name="domain"
           inputMode="url"
           autoComplete="off"
@@ -72,36 +75,44 @@ export function AccessFields({
           spellCheck={false}
           placeholder="app.example.com"
           defaultValue={domain ?? undefined}
-          hint="Opens the service over HTTPS. First point the domain to the server it runs on, with an A record at your DNS provider."
+          hint={t(
+            "Opens the service over HTTPS. First point the domain to the server it runs on, with an A record at your DNS provider."
+          )}
         />
       )}
       {withPort && (
         <SelectField
           // Every node has its own ports, so start over when it changes.
           key={chosen}
-          label="Public port"
+          label={t("Public port")}
           name="public_port"
           defaultValue={publicPort ? String(publicPort) : ""}
           hint={
             <>
               {isGame
-                ? "Players connect to this port."
+                ? t("Players connect to this port.")
                 : withDomain
-                  ? "Also opens this port to the whole internet, without HTTPS. You don't need it if you use a domain."
-                  : "Opens this port to the whole internet, unencrypted."}{" "}
-              {ports.length === 0 && "This node has no free ports. "}
+                  ? t(
+                      "Also opens this port to the whole internet, without HTTPS. You don't need it if you use a domain."
+                    )
+                  : t(
+                      "Opens this port to the whole internet, unencrypted."
+                    )}{" "}
+              {ports.length === 0 && `${t("This node has no free ports.")} `}
               {chosen !== undefined && (
                 <Link
                   href={`/admin/nodes/${chosen}`}
                   className="font-medium underline underline-offset-4"
                 >
-                  Add ports
+                  {t("Add ports")}
                 </Link>
               )}
             </>
           }
         >
-          {(!isGame || ports.length === 0) && <option value="">None</option>}
+          {(!isGame || ports.length === 0) && (
+            <option value="">{t("None")}</option>
+          )}
           {ports.map((port) => (
             <option key={port}>{port}</option>
           ))}
@@ -109,13 +120,15 @@ export function AccessFields({
       )}
       {extraPorts && (
         <Field
-          label="Extra ports"
+          label={t("Extra ports")}
           name="extra_ports"
           maxLength={200}
           autoComplete="off"
           placeholder="27016, 28016"
           defaultValue={extraPorts.join(", ")}
-          hint="Optional, for games that need more than one, such as Rust and Valheim. Use free ports of this node, and enter the same numbers in the game's settings."
+          hint={t(
+            "Optional, for games that need more than one, such as Rust and Valheim. Use free ports of this node, and enter the same numbers in the game's settings."
+          )}
         />
       )}
     </>

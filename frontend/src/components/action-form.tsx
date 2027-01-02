@@ -1,5 +1,6 @@
 "use client"
 
+import { useTranslate } from "@tolgee/react"
 import { createContext, useActionState, useContext, useId } from "react"
 
 import type { FormState } from "@/app/actions"
@@ -30,6 +31,8 @@ export function ActionForm({
   className?: string
   children: React.ReactNode
 }) {
+  const { t } = useTranslate()
+
   const [state, submit, pending] = useActionState(
     async (_: FormState, form: FormData) => {
       const next = await action(form)
@@ -53,7 +56,7 @@ export function ActionForm({
         </Button>
         {onCancel && (
           <Button type="button" variant="outline" size="lg" onClick={onCancel}>
-            Cancel
+            {t("Cancel")}
           </Button>
         )}
         <p role="status" className="text-sm text-muted-foreground">

@@ -1,5 +1,6 @@
 "use client"
 
+import { T, useTranslate } from "@tolgee/react"
 import { useState } from "react"
 
 import { Command } from "@/components/command"
@@ -34,6 +35,8 @@ const KINDS = [
 
 /** The commands to install one of the two kinds of Wings on a node. */
 export function WingsInstall({ setup }: { setup: WingsSetup }) {
+  const { t } = useTranslate()
+
   const [chosen, setChosen] = useState(0)
   const kind = KINDS[chosen]
   const hasOwnTls = setup.config.includes("    enabled: true")
@@ -50,7 +53,11 @@ export function WingsInstall({ setup }: { setup: WingsSetup }) {
 
   return (
     <div className="max-w-2xl">
-      <div role="group" aria-label="Which Wings" className="mb-6 flex gap-2">
+      <div
+        role="group"
+        aria-label={t("Which Wings")}
+        className="mb-6 flex gap-2"
+      >
         {KINDS.map(({ name }, index) => (
           <Button
             key={name}
@@ -65,49 +72,68 @@ export function WingsInstall({ setup }: { setup: WingsSetup }) {
       <ol className="grid grid-cols-1 gap-8">
         <li>
           <p className="mb-3">
-            <span className="font-semibold">1. Install Docker.</span> Skip this
-            if the server already has it.
+            <T
+              keyName={
+                "<b>1. Install Docker.</b> Skip this if the server already has it."
+              }
+              params={{ b: <span className="font-semibold" /> }}
+            />
           </p>
           <Command
-            label="install Docker"
+            label={t("install Docker")}
             text="curl -fsSL https://get.docker.com | sh"
           />
         </li>
         {hasOwnTls && (
           <li>
             <p className="mb-3">
-              <span className="font-semibold">Get a certificate.</span> Wings
-              needs one for {setup.host}. This uses port 80 for a moment.
+              <T
+                keyName={
+                  "<b>Get a certificate.</b> Wings needs one for {host}. This uses port 80 for a moment."
+                }
+                params={{
+                  host: setup.host,
+                  b: <span className="font-semibold" />,
+                }}
+              />
             </p>
             <Command
-              label="get a certificate"
+              label={t("get a certificate")}
               text={`apt install -y certbot && certbot certonly --standalone -d ${setup.host}`}
             />
           </li>
         )}
         <li>
           <p className="mb-3">
-            <span className="font-semibold">2. Write its config.</span> It has
-            the secret token of this node, so don&apos;t share it.
+            <T
+              keyName={
+                "<b>2. Write its config.</b> It has the secret token of this node, so don't share it."
+              }
+              params={{ b: <span className="font-semibold" /> }}
+            />
           </p>
           <Command
-            label="write the config"
+            label={t("write the config")}
             text={`mkdir -p ${kind.folder} && cat > ${kind.folder}/config.yml <<'END'\n${setup.config}END`}
           />
         </li>
         <li>
           <p className="mb-3">
-            <span className="font-semibold">3. Start Wings.</span> The node is
-            online here a few seconds later.
+            <T
+              keyName={
+                "<b>3. Start Wings.</b> The node is online here a few seconds later."
+              }
+              params={{ b: <span className="font-semibold" /> }}
+            />
           </p>
-          <Command label="start Wings" text={run} />
+          <Command label={t("start Wings")} text={run} />
         </li>
       </ol>
       {!setup.is_encrypted && (
         <p className="mt-8 border-l-4 border-destructive bg-muted p-4">
-          The node and the panel don&apos;t both use HTTPS, so others on the way
-          could read passwords and the token. Only do this on a private network
-          or for a test.
+          {t(
+            "The node and the panel don't both use HTTPS, so others on the way could read passwords and the token. Only do this on a private network or for a test."
+          )}
         </p>
       )}
     </div>

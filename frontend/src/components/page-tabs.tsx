@@ -1,5 +1,8 @@
 "use client"
 
+import { useShownPath } from "@/lib/use-language"
+import { useTranslate } from "@tolgee/react"
+import { message } from "@/lib/i18n"
 import {
   Activity01Icon,
   ArchiveIcon,
@@ -28,7 +31,7 @@ import {
 } from "@hugeicons/core-free-icons"
 import type { IconSvgElement } from "@hugeicons/react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+
 import { useEffect, useRef } from "react"
 
 import { Icon } from "@/components/icon"
@@ -57,58 +60,83 @@ const MOST = 9
 const SERVICE_TABS: Tab[] = [
   {
     path: "",
-    label: "Console",
+    label: message("Console"),
     icon: ComputerTerminal01Icon,
     need: "console",
   },
   {
     path: "/players",
-    label: "Players",
+    label: message("Players"),
     icon: GameController03Icon,
     need: "console",
   },
   {
     path: "/usage",
-    label: "Usage",
+    label: message("Usage"),
     icon: ChartLineData01Icon,
     extra: true,
     need: "console",
   },
-  { path: "/files", label: "Files", icon: Folder01Icon, need: "files" },
-  { path: "/software", label: "Software", icon: PuzzleIcon, need: "software" },
-  { path: "/backups", label: "Backups", icon: ArchiveIcon, need: "backups" },
+  {
+    path: "/files",
+    label: message("Files"),
+    icon: Folder01Icon,
+    need: "files",
+  },
+  {
+    path: "/software",
+    label: message("Software"),
+    icon: PuzzleIcon,
+    need: "software",
+  },
+  {
+    path: "/backups",
+    label: message("Backups"),
+    icon: ArchiveIcon,
+    need: "backups",
+  },
   {
     path: "/schedules",
-    label: "Schedules",
+    label: message("Schedules"),
     icon: Clock01Icon,
     need: "schedules",
   },
   {
     path: "/databases",
-    label: "Databases",
+    label: message("Databases"),
     icon: DatabaseIcon,
     extra: true,
     need: "databases",
   },
-  { path: "/network", label: "Network", icon: Globe02Icon, need: "admin" },
+  {
+    path: "/network",
+    label: message("Network"),
+    icon: Globe02Icon,
+    need: "admin",
+  },
   {
     path: "/users",
-    label: "Users",
+    label: message("Users"),
     icon: UserMultipleIcon,
     extra: true,
     need: "admin",
   },
   {
     path: "/activity",
-    label: "Activity",
+    label: message("Activity"),
     icon: Activity01Icon,
     extra: true,
     need: "activity",
   },
-  { path: "/settings", label: "Settings", icon: Settings02Icon, need: "admin" },
+  {
+    path: "/settings",
+    label: message("Settings"),
+    icon: Settings02Icon,
+    need: "admin",
+  },
   {
     path: "/manage",
-    label: "Manage",
+    label: message("Manage"),
     icon: Wrench01Icon,
     extra: true,
     need: "admin",
@@ -116,22 +144,27 @@ const SERVICE_TABS: Tab[] = [
 ]
 
 const ADMIN_TABS: Tab[] = [
-  { path: "", label: "General", icon: SecurityCheckIcon },
-  { path: "/services", label: "Services", icon: Layers01Icon },
-  { path: "/nodes", label: "Nodes", icon: CloudServerIcon },
-  { path: "/storage", label: "Storage", icon: HardDriveIcon },
-  { path: "/registries", label: "Registries", icon: ContainerIcon },
-  { path: "/domains", label: "Domains", icon: Globe02Icon },
-  { path: "/eggs", label: "Eggs", icon: GameController03Icon },
-  { path: "/activity", label: "Activity", icon: Activity01Icon },
-  { path: "/updates", label: "Updates", icon: SystemUpdate01Icon },
+  { path: "", label: message("General"), icon: SecurityCheckIcon },
+  { path: "/services", label: message("Services"), icon: Layers01Icon },
+  { path: "/nodes", label: message("Nodes"), icon: CloudServerIcon },
+  { path: "/storage", label: message("Storage"), icon: HardDriveIcon },
+  { path: "/registries", label: message("Registries"), icon: ContainerIcon },
+  { path: "/domains", label: message("Domains"), icon: Globe02Icon },
+  { path: "/eggs", label: message("Eggs"), icon: GameController03Icon },
+  { path: "/activity", label: message("Activity"), icon: Activity01Icon },
+  { path: "/updates", label: message("Updates"), icon: SystemUpdate01Icon },
 ]
 
 const SETTINGS_TABS: Tab[] = [
-  { path: "", label: "Profile", icon: UserCircleIcon },
-  { path: "/email", label: "Email", icon: Mail01Icon },
-  { path: "/security", label: "Security", icon: LockPasswordIcon },
-  { path: "/api-keys", label: "API keys", icon: Key01Icon, need: "admin" },
+  { path: "", label: message("Profile"), icon: UserCircleIcon },
+  { path: "/email", label: message("Email"), icon: Mail01Icon },
+  { path: "/security", label: message("Security"), icon: LockPasswordIcon },
+  {
+    path: "/api-keys",
+    label: message("API keys"),
+    icon: Key01Icon,
+    need: "admin",
+  },
 ]
 
 /** The parts of the open service that someone can use, right below the main navigation. */
@@ -140,6 +173,8 @@ export function ServiceTabs({
 }: {
   service: ServiceDetails
 }) {
+  const { t } = useTranslate()
+
   const tabs = SERVICE_TABS.filter(({ path, need }) => {
     if (path === "/software" && !has_software) return false
     if (path === "/players" && !has_players) return false
@@ -148,17 +183,21 @@ export function ServiceTabs({
       return true
     return !need || permissions.includes(need)
   })
-  return <Tabs label="Service" base={`/services/${id}`} tabs={tabs} />
+  return <Tabs label={t("Service")} base={`/services/${id}`} tabs={tabs} />
 }
 
 export function AdminTabs() {
-  return <Tabs label="Admin" base="/admin" tabs={ADMIN_TABS} />
+  const { t } = useTranslate()
+
+  return <Tabs label={t("Admin")} base="/admin" tabs={ADMIN_TABS} />
 }
 
 /** The parts of your own account. */
 export function SettingsTabs({ isAdmin }: { isAdmin: boolean }) {
+  const { t } = useTranslate()
+
   const tabs = SETTINGS_TABS.filter(({ need }) => !need || isAdmin)
-  return <Tabs label="Settings" base="/settings" tabs={tabs} />
+  return <Tabs label={t("Settings")} base="/settings" tabs={tabs} />
 }
 
 /** Takes up the same space until the tabs are there. */
@@ -175,7 +214,9 @@ function Tabs({
   base: string
   tabs: Tab[]
 }) {
-  const pathname = usePathname()
+  const { t } = useTranslate()
+
+  const pathname = useShownPath()
   const list = useRef<HTMLDivElement>(null)
   const isCurrent = ({ path }: Tab) =>
     pathname === base + path ||
@@ -212,21 +253,23 @@ function Tabs({
                 className={cn(TAB, isCurrent(tab) && CURRENT)}
               >
                 <Icon icon={tab.icon} className="size-5" />
-                {tab.label}
+                {t(tab.label)}
               </Link>
             ))}
         </div>
         {more.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger
-              aria-label={opened ? `${opened.label}, more` : "More"}
+              aria-label={
+                opened ? t("{tab}, more", { tab: t(opened.label) }) : t("More")
+              }
               className={cn(
                 TAB,
                 "ml-auto data-popup-open:text-foreground",
                 opened && CURRENT
               )}
             >
-              {opened?.label ?? "More"}
+              {opened ? t(opened.label) : t("More")}
               <Icon icon={ArrowDown01Icon} className="size-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48 p-1.5">
@@ -245,7 +288,7 @@ function Tabs({
                   }
                 >
                   <Icon icon={tab.icon} className="size-5" />
-                  {tab.label}
+                  {t(tab.label)}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
