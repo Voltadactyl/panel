@@ -9,7 +9,7 @@ Emails, logs and the texts for AI assistants are only in English.
 The texts are in `frontend/src/messages`. To change them with [Tolgee](https://tolgee.io):
 
 1. In your Tolgee project, add the languages `en`, `nl`, `de`, `fr` and `es`, with `en` as the base. Turn on namespaces in its advanced settings.
-2. Make a project API key there that can view and edit keys and translations, and put it in `TOLGEE_API_KEY` in your terminal. Don't commit it.
+2. Make a project API key there with every permission for keys and translations, including deleting keys, and put it in `TOLGEE_API_KEY` in your terminal. Don't commit it.
 3. In `frontend`, run `pnpm messages:push` to send the texts to Tolgee. It adds new texts and removes the ones that the panel doesn't use anymore, but leaves the translations that are already there alone.
 4. After changing something in Tolgee, run `pnpm messages:pull` and commit the files.
 
