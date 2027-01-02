@@ -2,13 +2,15 @@ import Link from "next/link"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 
-import { removeEgg, updateEgg } from "@/app/actions"
+import { removeEgg, setEggGroup, updateEgg } from "@/app/actions"
 import { EggDialog } from "@/components/egg-form"
+import { GroupDialog } from "@/components/egg-group"
 import { LoadError } from "@/components/load-error"
 import { LocalTime } from "@/components/local-time"
 import { RemoveButton } from "@/components/remove-button"
 import { buttonVariants } from "@/components/ui/button"
-import type { EggDetails } from "@/lib/api"
+import type { Egg, EggDetails } from "@/lib/api"
+import { byGroup } from "@/lib/groups"
 import { authedApi } from "@/lib/session"
 import { getTranslate, T, title } from "@/lib/tolgee-server"
 import { cn } from "@/lib/utils"
@@ -43,12 +45,16 @@ async function Content({ params }: Props) {
   const t = await getTranslate()
 
   const id = Number((await params).id)
-  const result = await authedApi<EggDetails>(`/eggs/${id}`)
+  const [result, eggs] = await Promise.all([
+    authedApi<EggDetails>(`/eggs/${id}`),
+    authedApi<Egg[]>("/eggs"),
+  ])
   if (!result.ok) {
     if (result.status === 404) notFound()
     return <LoadError message={result.error} />
   }
   const egg = result.data
+  const groups = byGroup(eggs.ok ? eggs.data : [])
 
   return (
     <>
@@ -104,6 +110,16 @@ async function Content({ params }: Props) {
       <Part title={t("About")}>
         <dl>
           <Row label={t("Created by")}>{egg.author || t("Unknown")}</Row>
+          <Row label={t("Group")}>
+            <span className="flex flex-wrap items-center gap-3">
+              {egg.group ?? t("None")}
+              <GroupDialog
+                action={setEggGroup.bind(null, id)}
+                group={egg.group}
+                groups={groups.flatMap(([group]) => group ?? [])}
+              />
+            </span>
+          </Row>
           {egg.imported_by && egg.imported_at && (
             <Row label={t("Imported by")}>
               {egg.imported_by}, <LocalTime at={egg.imported_at} />

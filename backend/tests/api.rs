@@ -3556,6 +3556,45 @@ fn game_egg() -> Value {
     })
 }
 
+async fn listed_egg(admin: &Client, name: &str) -> Value {
+    let (_, eggs) = admin.get("/api/eggs").await;
+    let mut eggs = eggs.as_array().unwrap().iter();
+    let found = eggs.find(|egg| egg["name"] == name);
+    found.cloned().unwrap_or_default()
+}
+
+#[sqlx::test]
+async fn the_panel_comes_with_eggs(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let paper = listed_egg(&admin, "Paper").await;
+    assert_eq!(paper["group"], "Minecraft");
+    let rust = listed_egg(&admin, "Rust").await;
+    let uri = format!("/api/eggs/{}", rust["id"]);
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
+
+    // A newer version of the panel has a newer egg, but doesn't change what someone replaced.
+    let old = "UPDATE eggs SET file = 'old', egg = jsonb_set(egg, '{author}', '\"old\"')
+               WHERE name IN ('Paper', 'Purpur')";
+    sqlx::query(old).execute(&db).await.unwrap();
+    let mine = "UPDATE eggs SET default_egg = NULL WHERE name = 'Purpur'";
+    sqlx::query(mine).execute(&db).await.unwrap();
+    // This one was there before the panel had its own.
+    let before = "WITH gone AS (DELETE FROM default_eggs WHERE id = 'minecraft/folia')
+                  UPDATE eggs SET default_egg = NULL, group_name = NULL, file = 'mine'
+                  WHERE name = 'Folia'";
+    sqlx::query(before).execute(&db).await.unwrap();
+    AppState::new(db.clone()).await.unwrap();
+    assert_eq!(listed_egg(&admin, "Rust").await, Value::Null);
+    assert_eq!(listed_egg(&admin, "Paper").await["author"], paper["author"]);
+    assert_eq!(listed_egg(&admin, "Purpur").await["author"], "old");
+    assert_eq!(listed_egg(&admin, "Folia").await["group"], "Minecraft");
+    let file: String = sqlx::query_scalar("SELECT file FROM eggs WHERE name = 'Folia'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(file, "mine");
+}
+
 #[sqlx::test]
 async fn eggs_can_be_seen_and_updated(db: PgPool) {
     let admin = Client::admin(db.clone()).await;
@@ -3565,9 +3604,16 @@ async fn eggs_can_be_seen_and_updated(db: PgPool) {
     let (_, created) = admin.post("/api/eggs", import).await;
     let uri = format!("/api/eggs/{}", created["id"]);
 
-    let (_, eggs) = admin.get("/api/eggs").await;
-    assert_eq!(eggs[0]["author"], "someone@example.com");
-    assert_eq!(eggs[0]["servers"], 0);
+    let listed = listed_egg(&admin, "Small game").await;
+    assert_eq!(listed["author"], "someone@example.com");
+    assert_eq!(listed["servers"], 0);
+    assert_eq!(listed["group"], Value::Null);
+    let group = format!("{uri}/group");
+    let (status, _) = admin.put(&group, json!({ "group": " Mine " })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(listed_egg(&admin, "Small game").await["group"], "Mine");
+    let (status, _) = admin.put(&group, json!({ "group": "x".repeat(51) })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, shown) = admin.get(&uri).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(shown["images"][0][1], "voltadactyl-test-egg:1");
@@ -3631,8 +3677,8 @@ async fn games_from_eggs_can_be_run(db: PgPool) {
     );
     let template = format!("egg-{}", egg["id"]);
     let (_, templates) = admin.get("/api/templates").await;
-    let found = templates.as_array().unwrap().last().unwrap().clone();
-    assert_eq!(found["id"], template);
+    let mut templates = templates.as_array().unwrap().iter();
+    let found = templates.find(|one| one["id"] == template).unwrap().clone();
     assert_eq!(found["settings"][1]["name"], "NAME");
 
     let new = json!({
@@ -3656,8 +3702,7 @@ async fn games_from_eggs_can_be_run(db: PgPool) {
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let uri = format!("/api/services/{}", created["id"]);
     let egg = format!("/api/eggs/{}", egg["id"]);
-    let (_, eggs) = admin.get("/api/eggs").await;
-    assert_eq!(eggs[0]["servers"], 1);
+    assert_eq!(listed_egg(&admin, "Small game").await["servers"], 1);
     let (_, shown) = admin.get(&egg).await;
     assert_eq!(shown["servers"][0]["name"], "small");
     // It keeps working without the egg.

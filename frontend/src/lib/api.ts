@@ -154,6 +154,8 @@ export type Template = {
 export type Game = {
   memory_mb: number
   eula: string | null
+  /** What an egg is listed under. */
+  group?: string | null
   settings: {
     name: string
     label: string
@@ -170,13 +172,15 @@ export type Game = {
   }[]
 }
 
-/** A game server that was imported from Pterodactyl or Pelican. */
+/** A game server that comes with the panel or was imported from Pterodactyl or Pelican. */
 export type Egg = {
   id: number
   name: string
   /** Who made it, which is often an email address. */
   author: string
   description: string
+  /** What it's listed under, if anything. */
+  group: string | null
   /** How many servers were made from it. */
   servers: number
 }

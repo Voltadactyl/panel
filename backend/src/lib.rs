@@ -126,6 +126,7 @@ impl AppState {
         secrets::unlock(&db)
             .await
             .map_err(|error| -> Box<dyn Error> { error })?;
+        eggs::defaults::add(&db).await?;
         let mut system = System::new()?;
         system.refresh_cpu_usage();
         // The rest of the panel already uses ring, and the newer one needs more to build it.
@@ -319,6 +320,7 @@ pub fn router(state: AppState) -> Router {
             get(eggs::show).put(eggs::update).delete(eggs::remove),
         )
         .route("/api/eggs/{id}/file", get(eggs::export))
+        .route("/api/eggs/{id}/group", put(eggs::set_group))
         .route("/api/services", post(services::create))
         .route("/api/services/{id}", delete(services::remove))
         .route("/api/services/{id}/access", put(services::set_access))

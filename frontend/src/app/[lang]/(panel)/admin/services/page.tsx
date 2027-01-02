@@ -42,7 +42,18 @@ async function Services() {
 
   return (
     <>
-      <AddService templates={templates.data} />
+      {/* Without their settings, which are a lot for all eggs together. */}
+      <AddService
+        templates={templates.data.map(
+          ({ id, name, description, kind, group }) => ({
+            id,
+            name,
+            description,
+            kind,
+            group,
+          })
+        )}
+      />
       <AutoRefresh seconds={5} />
       {services.data.length > 0 && (
         <div className="mt-10">

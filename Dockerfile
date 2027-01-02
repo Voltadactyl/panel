@@ -17,6 +17,7 @@ ENV NODE_ENV=production VOLTADACTYL_SFTP_ADDR=0.0.0.0:2022 VOLTADACTYL_KEY_FILE=
 # The backend reaches other servers over SSH and gets code from GitHub.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client && rm -rf /var/lib/apt/lists/*
 COPY --from=backend /src/target/release/voltadactyl /usr/local/bin/
+COPY backend/eggs/LICENSE ./licenses/eggs
 COPY --from=frontend /src/.next/standalone ./
 COPY --from=frontend /src/.next/static ./.next/static
 # Only the backend can read the key in there.

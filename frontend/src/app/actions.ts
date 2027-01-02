@@ -819,10 +819,21 @@ async function readEgg(form: FormData) {
 }
 
 export async function importEgg(form: FormData): Promise<FormState> {
-  const body = await readEgg(form)
+  const group = String(form.get("group") ?? "")
+  const body = { ...(await readEgg(form)), group }
   return finish(await authedApi("/eggs", { method: "POST", body }), {
     url: body.url,
+    group,
   })
+}
+
+export async function setEggGroup(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const body = { group: String(form.get("group") ?? "") }
+  const path = `/eggs/${Number(id)}/group`
+  return finish(await authedApi(path, { method: "PUT", body }), body)
 }
 
 /** Replaces an egg with a newer version of it. */

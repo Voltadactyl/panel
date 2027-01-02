@@ -5,6 +5,7 @@ import { useState } from "react"
 
 import type { FormState } from "@/app/actions"
 import { ActionForm, Field } from "@/components/action-form"
+import { GroupField } from "@/components/egg-group"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -21,11 +22,14 @@ const MOST = 1024 * 1024
 export function EggDialog({
   action,
   url,
+  groups = [],
   isUpdate = false,
 }: {
   action: (form: FormData) => Promise<FormState>
   /** Where the egg that's replaced is from. */
   url?: string
+  /** The groups there are, to put a new egg in. */
+  groups?: string[]
   isUpdate?: boolean
 }) {
   const { t } = useTranslate()
@@ -87,6 +91,7 @@ export function EggDialog({
               target.reportValidity()
             }}
           />
+          {!isUpdate && <GroupField groups={groups} />}
         </ActionForm>
       </DialogContent>
     </Dialog>

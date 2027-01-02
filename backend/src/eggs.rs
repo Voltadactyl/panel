@@ -1,6 +1,7 @@
 //! Game servers from Pterodactyl and Pelican, which describe them in files called eggs.
 
 mod config;
+pub mod defaults;
 
 use axum::{
     Json,
@@ -450,17 +451,19 @@ pub struct Template {
     memory_mb: i32,
     eula: Option<&'static str>,
     settings: Vec<Setting>,
+    group: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
 struct Saved {
     id: i64,
+    group_name: Option<String>,
     egg: sqlx::types::Json<Egg>,
 }
 
 async fn load(state: &AppState) -> Result<Vec<Saved>, ApiError> {
     Ok(
-        sqlx::query_as("SELECT id, egg FROM eggs ORDER BY lower(name)")
+        sqlx::query_as("SELECT id, group_name, egg FROM eggs ORDER BY lower(name)")
             .fetch_all(&state.db)
             .await?,
     )
@@ -469,18 +472,25 @@ async fn load(state: &AppState) -> Result<Vec<Saved>, ApiError> {
 pub async fn templates(state: &AppState) -> Result<Vec<Template>, ApiError> {
     let eggs = load(state).await?.into_iter();
     Ok(eggs
-        .map(|Saved { id, egg }| Template {
-            id: format!("{PREFIX}{id}"),
-            settings: egg.settings(),
-            image: egg.images[0].1.clone(),
-            // It listens on its public port.
-            port: 0,
-            kind: "game",
-            memory_mb: 4096,
-            eula: egg.eula(),
-            name: egg.0.name,
-            description: egg.0.description,
-        })
+        .map(
+            |Saved {
+                 id,
+                 group_name,
+                 egg,
+             }| Template {
+                group: group_name,
+                id: format!("{PREFIX}{id}"),
+                settings: egg.settings(),
+                image: egg.images[0].1.clone(),
+                // It listens on its public port.
+                port: 0,
+                kind: "game",
+                memory_mb: 4096,
+                eula: egg.eula(),
+                name: egg.0.name,
+                description: egg.0.description,
+            },
+        )
         .collect())
 }
 
@@ -489,7 +499,7 @@ pub async fn find(state: &AppState, template: &str) -> Result<Option<(i64, Egg)>
     let Some(id) = template.strip_prefix(PREFIX) else {
         return Ok(None);
     };
-    let egg: Option<Saved> = sqlx::query_as("SELECT id, egg FROM eggs WHERE id = $1")
+    let egg: Option<Saved> = sqlx::query_as("SELECT id, group_name, egg FROM eggs WHERE id = $1")
         .bind(id.parse::<i64>().unwrap_or(-1))
         .fetch_optional(&state.db)
         .await?;
@@ -503,6 +513,8 @@ pub struct Listed {
     name: String,
     author: String,
     description: String,
+    /// Nothing means that it's in none.
+    group: Option<String>,
     /// How many servers were made from it.
     servers: i64,
 }
@@ -514,21 +526,29 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Listed>>, Ap
     .fetch_all(&state.db)
     .await?;
     let eggs = load(&state).await?.into_iter();
-    let eggs = eggs.map(|Saved { id, egg }| Listed {
-        id,
-        servers: servers
-            .iter()
-            .find_map(|&(egg, count)| (egg == id).then_some(count))
-            .unwrap_or(0),
-        name: egg.0.name,
-        author: egg.0.author,
-        description: egg.0.description,
-    });
+    let eggs = eggs.map(
+        |Saved {
+             id,
+             group_name,
+             egg,
+         }| Listed {
+            group: group_name,
+            id,
+            servers: servers
+                .iter()
+                .find_map(|&(egg, count)| (egg == id).then_some(count))
+                .unwrap_or(0),
+            name: egg.0.name,
+            author: egg.0.author,
+            description: egg.0.description,
+        },
+    );
     Ok(Json(eggs.collect()))
 }
 
 #[derive(sqlx::FromRow)]
 struct Kept {
+    group_name: Option<String>,
     egg: sqlx::types::Json<Egg>,
     url: Option<String>,
     imported_by: Option<String>,
@@ -561,6 +581,7 @@ pub struct Details {
     install: Option<Install>,
     variables: Vec<Variable>,
     servers: Vec<Server>,
+    group: Option<String>,
     url: Option<String>,
     imported_by: Option<String>,
     imported_at: Option<i64>,
@@ -573,7 +594,7 @@ pub async fn show(
     Path(id): Path<i64>,
 ) -> Result<Json<Details>, ApiError> {
     let kept: Option<Kept> = sqlx::query_as(
-        "SELECT egg, url, imported_by, file IS NOT NULL AS has_file,
+        "SELECT egg, group_name, url, imported_by, file IS NOT NULL AS has_file,
                 extract(epoch FROM imported_at)::bigint AS imported_at
          FROM eggs WHERE id = $1",
     )
@@ -601,6 +622,7 @@ pub async fn show(
         done: egg.done,
         install: egg.install,
         variables: egg.variables,
+        group: kept.group_name,
         url: kept.url,
         imported_by: kept.imported_by,
         imported_at: kept.imported_at,
@@ -653,12 +675,24 @@ pub struct NewEgg {
     /// The egg itself, instead of an address.
     #[serde(default)]
     egg: String,
+    /// Only for new ones.
+    #[serde(default)]
+    group: String,
 }
 
 #[derive(Serialize)]
 pub struct Created {
     id: i64,
     name: String,
+}
+
+/// Checks the name of a group. Without one, the egg is in none.
+fn read_group(name: &str) -> Result<Option<String>, ApiError> {
+    let name = name.trim();
+    if name.chars().count() > 50 || name.contains(char::is_control) {
+        return Err(ApiError::Invalid("Use up to 50 characters for the group."));
+    }
+    Ok(Some(name.to_owned()).filter(|name| !name.is_empty()))
 }
 
 impl NewEgg {
@@ -682,17 +716,19 @@ pub async fn create(
     log: Log,
     Json(new): Json<NewEgg>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
+    let group = read_group(&new.group)?;
     let (egg, file, url) = new.read(&state).await?;
     let name = egg.name.clone();
     let id = sqlx::query_scalar(
-        "INSERT INTO eggs (name, egg, file, url, imported_by, imported_at)
-         VALUES ($1, $2, $3, $4, $5, now()) RETURNING id",
+        "INSERT INTO eggs (name, egg, file, url, imported_by, group_name, imported_at)
+         VALUES ($1, $2, $3, $4, $5, $6, now()) RETURNING id",
     )
     .bind(&name)
     .bind(sqlx::types::Json(egg))
     .bind(file)
     .bind(url)
     .bind(user.username)
+    .bind(group)
     .fetch_one(&state.db)
     .await
     .map_err(|error| {
@@ -717,7 +753,7 @@ pub async fn update(
     let name = egg.name.clone();
     let updated = sqlx::query(
         "UPDATE eggs SET name = $2, egg = $3, file = $4, url = $5, imported_by = $6,
-                         imported_at = now()
+                         imported_at = now(), default_egg = NULL
          WHERE id = $1",
     )
     .bind(id)
@@ -733,6 +769,28 @@ pub async fn update(
         return Err(GONE);
     }
     log.write("Updated egg", &name).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct Group {
+    group: String,
+}
+
+pub async fn set_group(
+    State(state): State<AppState>,
+    log: Log,
+    Path(id): Path<i64>,
+    Json(new): Json<Group>,
+) -> Result<StatusCode, ApiError> {
+    let name: Option<String> =
+        sqlx::query_scalar("UPDATE eggs SET group_name = $2 WHERE id = $1 RETURNING name")
+            .bind(id)
+            .bind(read_group(&new.group)?)
+            .fetch_optional(&state.db)
+            .await?;
+    log.write("Changed the group of egg", &name.ok_or(GONE)?)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
