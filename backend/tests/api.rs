@@ -3557,6 +3557,54 @@ fn game_egg() -> Value {
 }
 
 #[sqlx::test]
+async fn eggs_can_be_seen_and_updated(db: PgPool) {
+    let admin = Client::admin(db.clone()).await;
+    let mut egg = game_egg();
+    egg["author"] = json!("someone@example.com");
+    let import = json!({ "egg": egg.to_string() });
+    let (_, created) = admin.post("/api/eggs", import).await;
+    let uri = format!("/api/eggs/{}", created["id"]);
+
+    let (_, eggs) = admin.get("/api/eggs").await;
+    assert_eq!(eggs[0]["author"], "someone@example.com");
+    assert_eq!(eggs[0]["servers"], 0);
+    let (status, shown) = admin.get(&uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shown["images"][0][1], "voltadactyl-test-egg:1");
+    assert_eq!(shown["variables"][0]["name"], "NAME");
+    assert_eq!(shown["has_file"], true);
+    assert!(shown["imported_by"].is_string() && shown["imported_at"].is_i64());
+    let (status, file) = admin.get(&format!("{uri}/file")).await;
+    assert_eq!((status, file), (StatusCode::OK, egg.clone()));
+
+    egg["name"] = json!("Newer");
+    let newer = json!({ "egg": egg.to_string() });
+    let (status, _) = admin.put(&uri, newer.clone()).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(admin.get(&uri).await.1["name"], "Newer");
+    let (status, _) = admin.put(&uri, json!({ "egg": "{}" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Two can't have the same name.
+    let other = json!({ "egg": game_egg().to_string() });
+    let (_, other) = admin.post("/api/eggs", other).await;
+    let other = format!("/api/eggs/{}", other["id"]);
+    let (status, _) = admin.put(&other, newer.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Ones from before don't have their file.
+    sqlx::query("UPDATE eggs SET file = NULL")
+        .execute(&db)
+        .await
+        .unwrap();
+    let (status, _) = admin.get(&format!("{uri}/file")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(admin.delete(&uri).await, StatusCode::NO_CONTENT);
+    assert_eq!(admin.get(&uri).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(admin.put(&uri, newer).await.0, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
 async fn games_from_eggs_can_be_run(db: PgPool) {
     build_game_images();
     let admin = Client::admin(db.clone()).await;
@@ -3607,8 +3655,12 @@ async fn games_from_eggs_can_be_run(db: PgPool) {
     let (status, created) = admin.post("/api/services", new).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let uri = format!("/api/services/{}", created["id"]);
-    // It keeps working without the egg.
     let egg = format!("/api/eggs/{}", egg["id"]);
+    let (_, eggs) = admin.get("/api/eggs").await;
+    assert_eq!(eggs[0]["servers"], 1);
+    let (_, shown) = admin.get(&egg).await;
+    assert_eq!(shown["servers"][0]["name"], "small");
+    // It keeps working without the egg.
     assert_eq!(admin.delete(&egg).await, StatusCode::NO_CONTENT);
 
     let details = wait_for(&admin, &uri, "running").await;

@@ -812,18 +812,35 @@ export async function chooseBucket(
   return finish(await authedApi(path, { method: "PUT", body }), values)
 }
 
-export async function importEgg(form: FormData): Promise<FormState> {
+async function readEgg(form: FormData) {
   const file = form.get("file")
   const url = String(form.get("url") ?? "").trim()
-  const egg = file instanceof File ? await file.text() : ""
-  return finish(
-    await authedApi("/eggs", { method: "POST", body: { url, egg } }),
-    { url }
-  )
+  return { url, egg: file instanceof File ? await file.text() : "" }
+}
+
+export async function importEgg(form: FormData): Promise<FormState> {
+  const body = await readEgg(form)
+  return finish(await authedApi("/eggs", { method: "POST", body }), {
+    url: body.url,
+  })
+}
+
+/** Replaces an egg with a newer version of it. */
+export async function updateEgg(
+  id: number,
+  form: FormData
+): Promise<FormState> {
+  const body = await readEgg(form)
+  const path = `/eggs/${Number(id)}`
+  return finish(await authedApi(path, { method: "PUT", body }), {
+    url: body.url,
+  })
 }
 
 export async function removeEgg(id: number): Promise<FormState> {
-  return finish(await authedApi(`/eggs/${Number(id)}`, { method: "DELETE" }))
+  const result = await authedApi(`/eggs/${Number(id)}`, { method: "DELETE" })
+  if (!result.ok) return failed(result.error)
+  redirect("/admin/eggs")
 }
 
 export async function saveBrandName(form: FormData): Promise<FormState> {

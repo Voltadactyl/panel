@@ -1285,7 +1285,7 @@ pub async fn create(
     log: Log,
     Json(mut new): Json<NewService>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
-    let egg = eggs::find(&state, &new.template).await?;
+    let (egg_id, egg) = eggs::find(&state, &new.template).await?.unzip();
     let (image, port, env) = new.settings(egg.as_ref())?;
     if egg.is_some() {
         new.template = eggs::TEMPLATE.into();
@@ -1330,8 +1330,8 @@ pub async fn create(
     };
     let query = format!(
         "INSERT INTO services (name, template, image, port, public_port, domain, env, container, node_id,
-                               memory_mb, cpu_millis, disk_mb, egg, extra_ports)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING {COLUMNS}"
+                               memory_mb, cpu_millis, disk_mb, egg, extra_ports, egg_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING {COLUMNS}"
     );
     let mut transaction = state.db.begin().await?;
     let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(query))
@@ -1349,6 +1349,7 @@ pub async fn create(
         .bind(new.limits.disk_mb)
         .bind(egg.map(sqlx::types::Json))
         .bind(extra_ports.unwrap_or_default())
+        .bind(egg_id)
         .fetch_one(&mut *transaction)
         .await
         .map_err(taken)?;

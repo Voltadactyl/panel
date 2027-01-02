@@ -5,13 +5,15 @@ mod config;
 use axum::{
     Json,
     extract::{Path, State},
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    AppState, activity::Log, docker, error::ApiError, files::Files, services::Place, templates::Env,
+    AppState, activity::Log, auth::CurrentUser, docker, error::ApiError, files::Files,
+    services::Place, templates::Env,
 };
 
 /// The template of services that come from an egg.
@@ -27,6 +29,7 @@ pub const USER: &str = "1000:1000";
 
 const MOST_BYTES: usize = 1024 * 1024;
 const EULA: &str = "https://www.minecraft.net/eula";
+const GONE: ApiError = ApiError::NotFound("This egg doesn't exist anymore.");
 const NOT_AN_EGG: ApiError =
     ApiError::Invalid("This isn't an egg. Use the JSON file that Pterodactyl or Pelican exports.");
 
@@ -481,17 +484,16 @@ pub async fn templates(state: &AppState) -> Result<Vec<Template>, ApiError> {
         .collect())
 }
 
-/// Finds the egg of a template, if it's from one.
-pub async fn find(state: &AppState, template: &str) -> Result<Option<Egg>, ApiError> {
+/// Finds the egg of a template with its id, if it's from one.
+pub async fn find(state: &AppState, template: &str) -> Result<Option<(i64, Egg)>, ApiError> {
     let Some(id) = template.strip_prefix(PREFIX) else {
         return Ok(None);
     };
-    let egg: Option<sqlx::types::Json<Egg>> =
-        sqlx::query_scalar("SELECT egg FROM eggs WHERE id = $1")
-            .bind(id.parse::<i64>().unwrap_or(-1))
-            .fetch_optional(&state.db)
-            .await?;
-    egg.map(|egg| Some(egg.0))
+    let egg: Option<Saved> = sqlx::query_as("SELECT id, egg FROM eggs WHERE id = $1")
+        .bind(id.parse::<i64>().unwrap_or(-1))
+        .fetch_optional(&state.db)
+        .await?;
+    egg.map(|egg| Some((egg.id, egg.egg.0)))
         .ok_or(ApiError::Invalid("This template doesn't exist."))
 }
 
@@ -501,23 +503,146 @@ pub struct Listed {
     name: String,
     author: String,
     description: String,
-    /// The files it wants to change that the panel can't.
-    unsupported: Vec<String>,
+    /// How many servers were made from it.
+    servers: i64,
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<Listed>>, ApiError> {
+    let servers: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT egg_id, count(*) FROM services WHERE egg_id IS NOT NULL GROUP BY egg_id",
+    )
+    .fetch_all(&state.db)
+    .await?;
     let eggs = load(&state).await?.into_iter();
-    let eggs = eggs.map(|Saved { id, egg }| {
-        let files = egg.files.iter().filter(|file| !file.is_supported());
-        Listed {
-            id,
-            unsupported: files.map(|file| file.path.clone()).collect(),
-            name: egg.0.name,
-            author: egg.0.author,
-            description: egg.0.description,
-        }
+    let eggs = eggs.map(|Saved { id, egg }| Listed {
+        id,
+        servers: servers
+            .iter()
+            .find_map(|&(egg, count)| (egg == id).then_some(count))
+            .unwrap_or(0),
+        name: egg.0.name,
+        author: egg.0.author,
+        description: egg.0.description,
     });
     Ok(Json(eggs.collect()))
+}
+
+#[derive(sqlx::FromRow)]
+struct Kept {
+    egg: sqlx::types::Json<Egg>,
+    url: Option<String>,
+    imported_by: Option<String>,
+    imported_at: Option<i64>,
+    has_file: bool,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Server {
+    id: i64,
+    name: String,
+}
+
+#[derive(Serialize)]
+pub struct Details {
+    id: i64,
+    name: String,
+    author: String,
+    description: String,
+    /// The images to choose from, after their labels.
+    images: Vec<(String, String)>,
+    startup: String,
+    stop: Option<String>,
+    /// What the game prints once players can join.
+    done: Vec<String>,
+    /// The files that change before each start.
+    files: Vec<String>,
+    /// The ones of those that the panel can't change.
+    unsupported: Vec<String>,
+    install: Option<Install>,
+    variables: Vec<Variable>,
+    servers: Vec<Server>,
+    url: Option<String>,
+    imported_by: Option<String>,
+    imported_at: Option<i64>,
+    /// Whether the egg can be downloaded again.
+    has_file: bool,
+}
+
+pub async fn show(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Details>, ApiError> {
+    let kept: Option<Kept> = sqlx::query_as(
+        "SELECT egg, url, imported_by, file IS NOT NULL AS has_file,
+                extract(epoch FROM imported_at)::bigint AS imported_at
+         FROM eggs WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let kept = kept.ok_or(GONE)?;
+    let servers = sqlx::query_as("SELECT id, name FROM services WHERE egg_id = $1 ORDER BY name")
+        .bind(id)
+        .fetch_all(&state.db)
+        .await?;
+    let egg = kept.egg.0;
+    let unsupported = egg.files.iter().filter(|file| !file.is_supported());
+    Ok(Json(Details {
+        id,
+        servers,
+        unsupported: unsupported.map(|file| file.path.clone()).collect(),
+        files: egg.files.iter().map(|file| file.path.clone()).collect(),
+        name: egg.name,
+        author: egg.author,
+        description: egg.description,
+        images: egg.images,
+        startup: egg.startup,
+        stop: egg.stop,
+        done: egg.done,
+        install: egg.install,
+        variables: egg.variables,
+        url: kept.url,
+        imported_by: kept.imported_by,
+        imported_at: kept.imported_at,
+        has_file: kept.has_file,
+    }))
+}
+
+/// Gives the egg back as it was imported.
+pub async fn export(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let egg: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT name, file FROM eggs WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    let (name, file) = egg.ok_or(GONE)?;
+    let file = file.ok_or(ApiError::Conflict(
+        "This egg was imported before the panel kept its file. Update it first.",
+    ))?;
+    let is_json = serde_json::from_str::<serde::de::IgnoredAny>(&file).is_ok();
+    let kind = if is_json { "json" } else { "yaml" };
+    let headers = [
+        // Never shown as a page, because it could be anything.
+        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"egg-{}.{kind}\"", slug(&name)),
+        ),
+    ];
+    Ok((headers, file))
+}
+
+/// Makes a name fit in the name of a file.
+fn slug(name: &str) -> String {
+    let parts = name.split(|c: char| !c.is_ascii_alphanumeric());
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    match parts.join("-").to_lowercase() {
+        name if name.is_empty() => "game".into(),
+        name => name,
+    }
 }
 
 #[derive(Deserialize)]
@@ -536,34 +661,79 @@ pub struct Created {
     name: String,
 }
 
+impl NewEgg {
+    /// Gives the egg with its file, and where that's from.
+    async fn read(self, state: &AppState) -> Result<(Egg, String, Option<String>), ApiError> {
+        let (file, url) = match (self.egg.trim(), self.url.trim()) {
+            ("", "") => return Err(ApiError::Invalid("Choose a file or enter a link.")),
+            ("", url) => (download(state, url).await?, Some(url.to_owned())),
+            (egg, _) => (egg.to_owned(), None),
+        };
+        if file.len() > MOST_BYTES {
+            return Err(ApiError::Invalid("Use an egg of up to 1 MB."));
+        }
+        Ok((Egg::read(&file)?, file, url))
+    }
+}
+
 pub async fn create(
     State(state): State<AppState>,
+    user: CurrentUser,
     log: Log,
     Json(new): Json<NewEgg>,
 ) -> Result<(StatusCode, Json<Created>), ApiError> {
-    let file = match (new.egg.trim(), new.url.trim()) {
-        ("", "") => return Err(ApiError::Invalid("Choose a file or enter a link.")),
-        ("", url) => download(&state, url).await?,
-        (egg, _) => egg.into(),
-    };
-    if file.len() > MOST_BYTES {
-        return Err(ApiError::Invalid("Use an egg of up to 1 MB."));
-    }
-    let egg = Egg::read(&file)?;
+    let (egg, file, url) = new.read(&state).await?;
     let name = egg.name.clone();
-    let id = sqlx::query_scalar("INSERT INTO eggs (name, egg) VALUES ($1, $2) RETURNING id")
-        .bind(&name)
-        .bind(sqlx::types::Json(egg))
-        .fetch_one(&state.db)
-        .await
-        .map_err(|error| {
-            ApiError::unique(
-                error,
-                "There already is an egg with this name. Remove that one first. Its servers keep working.",
-            )
-        })?;
+    let id = sqlx::query_scalar(
+        "INSERT INTO eggs (name, egg, file, url, imported_by, imported_at)
+         VALUES ($1, $2, $3, $4, $5, now()) RETURNING id",
+    )
+    .bind(&name)
+    .bind(sqlx::types::Json(egg))
+    .bind(file)
+    .bind(url)
+    .bind(user.username)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|error| {
+        ApiError::unique(
+            error,
+            "There already is an egg with this name. Open that one to update it.",
+        )
+    })?;
     log.write("Imported egg", &name).await;
     Ok((StatusCode::CREATED, Json(Created { id, name })))
+}
+
+/// Replaces an egg with a newer one. Servers keep the copy they were made with.
+pub async fn update(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    log: Log,
+    Path(id): Path<i64>,
+    Json(new): Json<NewEgg>,
+) -> Result<StatusCode, ApiError> {
+    let (egg, file, url) = new.read(&state).await?;
+    let name = egg.name.clone();
+    let updated = sqlx::query(
+        "UPDATE eggs SET name = $2, egg = $3, file = $4, url = $5, imported_by = $6,
+                         imported_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(sqlx::types::Json(egg))
+    .bind(file)
+    .bind(url)
+    .bind(user.username)
+    .execute(&state.db)
+    .await
+    .map_err(|error| ApiError::unique(error, "Another egg already has this name."))?;
+    if updated.rows_affected() == 0 {
+        return Err(GONE);
+    }
+    log.write("Updated egg", &name).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn remove(
@@ -627,7 +797,7 @@ pub fn stop(egg: &Egg) -> Option<docker::Stop> {
 mod tests {
     use serde_json::json;
 
-    use super::{Egg, direct};
+    use super::{Egg, direct, slug};
     use crate::templates::Env;
 
     fn egg() -> Egg {
@@ -705,6 +875,12 @@ mod tests {
             all.extend(chosen(&[wrong]));
             assert!(egg.choose(&all).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn names_fit_in_files() {
+        assert_eq!(slug("Garry's Mod (x64)"), "garry-s-mod-x64");
+        assert_eq!(slug("\"\r\n"), "game");
     }
 
     #[test]

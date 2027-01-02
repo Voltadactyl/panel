@@ -314,7 +314,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/activity", get(activity::list))
         .route("/api/templates", get(templates::list))
         .route("/api/eggs", get(eggs::list).post(eggs::create))
-        .route("/api/eggs/{id}", delete(eggs::remove))
+        .route(
+            "/api/eggs/{id}",
+            get(eggs::show).put(eggs::update).delete(eggs::remove),
+        )
+        .route("/api/eggs/{id}/file", get(eggs::export))
         .route("/api/services", post(services::create))
         .route("/api/services/{id}", delete(services::remove))
         .route("/api/services/{id}/access", put(services::set_access))

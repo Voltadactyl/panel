@@ -174,10 +174,37 @@ export type Game = {
 export type Egg = {
   id: number
   name: string
+  /** Who made it, which is often an email address. */
   author: string
   description: string
+  /** How many servers were made from it. */
+  servers: number
+}
+
+export type EggDetails = Omit<Egg, "servers"> & {
+  servers: { id: number; name: string }[]
+  /** Labels with their images. */
+  images: [string, string][]
+  startup: string
+  stop: string | null
+  done: string[]
+  /** The files that change before each start. */
+  files: string[]
   /** The files that the panel can't change for it. */
   unsupported: string[]
+  install: { image: string; entrypoint: string; script: string } | null
+  variables: {
+    name: string
+    label: string
+    description: string
+    default: string
+    rules: string[]
+  }[]
+  url: string | null
+  imported_by: string | null
+  imported_at: number | null
+  /** Whether it can be downloaded. The panel didn't keep the files of older ones. */
+  has_file: boolean
 }
 
 export type Node = {

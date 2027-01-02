@@ -148,7 +148,10 @@ async function NodeTable({
             <TableCell className="hidden text-muted-foreground sm:table-cell">
               {node.cpus && node.memory ? (
                 <>
-                  {node.cpus} {node.cpus === 1 ? "core" : "cores"},{" "}
+                  {t("{cpus, plural, one {# core} other {# cores}}", {
+                    cpus: node.cpus,
+                  })}
+                  {", "}
                   {formatBytes(node.memory)}
                   {(node.wings_version || node.docker_version) && (
                     <span className="block text-sm">
